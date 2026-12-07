@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { buildApp } from './app.js';
+
+describe('GET /api/health', () => {
+  it('returns ok without leaking the key', async () => {
+    const key = 'secret-key-'.repeat(4);
+    const app = await buildApp({
+      config: { deepgramApiKey: key, port: 0, dataDir: '' },
+      db: new Database(':memory:'),
+    });
+    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, deepgramConfigured: true });
+    expect(res.body).not.toContain(key);
+    await app.close();
+  });
+});

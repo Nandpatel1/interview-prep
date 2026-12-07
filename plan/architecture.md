@@ -1,0 +1,253 @@
+# Architecture
+
+Read `README.md` first. This file explains **how** the system fits together, what the data looks like, and the two hardest design problems: **token usage** and **memory**.
+
+---
+
+## 1. Big picture
+
+```
+┌───────────────────────── Browser (apps/web) ─────────────────────────┐
+│  Setup · Interview room · Report · Dashboard · History · Settings      │
+│                                                                       │
+│  Mic ──AudioWorklet (16 kHz PCM)──┐            ┌── Audio playback queue │
+│  Push-to-talk (⌥ Space)           │            │   (Web Audio, gapless) │
+│  Monaco editor / file tree        │            │                        │
+│  Excalidraw whiteboard            │            │                        │
+└───────────────────────────────────┼────────────┼────────────────────────┘
+                                    │ one WebSocket per interview (JSON + binary audio)
+┌───────────────────────────────────▼────────────┴────────────────────────┐
+│                         Local server (apps/server)                       │
+│                                                                          │
+│  SttProxy ──► Deepgram Nova-3 (streaming)          ◄── DEEPGRAM_API_KEY  │
+│  TtsStream ─► Deepgram Aura-2 (streaming)                                │
+│                                                                          │
+│  InterviewSession  (one per live interview)                              │
+│    ├─ Agent SDK query()  — long-lived, streaming input, Opus 5.5 medium  │
+│    │     system prompt = persona + playbook + brief (stable → cached)    │
+│    │     tools: [] built-ins OFF; only our in-process MCP tools:         │
+│    │       show_on_board · read_workspace · seed_workspace ·             │
+│    │       recall_memory · end_interview                                 │
+│    ├─ Clock (elapsed/remaining, wrap-up nudges)                          │
+│    ├─ SentenceChunker (stream text → speakable sentences → TTS)          │
+│    └─ Compactor (Haiku) when context grows                               │
+│                                                                          │
+│  Evaluator (Opus 5.5 high, one shot)   MemoryService (Haiku)             │
+│                                                                          │
+│  SQLite  data/app.db  (+ FTS5)          Files  data/workspaces/<id>/     │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### One conversational turn
+
+1. The candidate presses ⌥ Space. The browser streams mic audio over the WebSocket, the server forwards it to Deepgram Nova-3, and live captions come back.
+2. The candidate presses ⌥ Space again. The server tells Deepgram to finalise and gets the final transcript.
+3. The server sends the turn to the Claude session as `[12:30 / 30:00] <transcript>`. Claude streams text back.
+4. The `SentenceChunker` cuts the stream at sentence boundaries. Each sentence goes to Aura-2 and the audio is streamed to the browser, which starts playing **the first sentence while Claude is still writing the rest**.
+5. Code, diagrams and tables never go to TTS. Claude puts them on the board with `show_on_board` and says something like "I've put a snippet on the board."
+6. The turn (text, timestamps, token usage) is saved to SQLite.
+
+**Latency target:** under 2.5 s from "stop talking" to "interviewer starts speaking". Under 1.5 s is ideal.
+
+---
+
+## 2. Repository layout
+
+```
+interview-prep/
+├─ plan/                      ← this plan (README, architecture, phase files)
+├─ apps/
+│  ├─ web/                    ← Vite + React + TypeScript + Tailwind
+│  │  └─ src/{routes,components,features,audio,lib,styles}
+│  └─ server/                 ← Node 24 + TypeScript + Fastify + @fastify/websocket
+│     └─ src/{interview,claude,voice,memory,evaluation,db,prompts,routes}
+│        └─ prompts/
+│           ├─ persona.md               ← interviewer behaviour (static)
+│           ├─ debrief.md               ← mentor behaviour for post-interview discussion
+│           ├─ evaluation.md            ← evaluator instructions + JSON schema
+│           └─ types/<type>.md          ← one playbook per interview type
+├─ packages/
+│  └─ shared/                 ← TS types shared by web + server (WS protocol, DTOs)
+├─ data/                      ← gitignored: app.db, workspaces/, resumes/
+├─ .env                       ← gitignored: DEEPGRAM_API_KEY=...
+├─ .env.example
+└─ package.json               ← npm workspaces; `npm run dev` starts web + server
+```
+
+---
+
+## 3. Data model (SQLite)
+
+All ids are text (ULID). Times are ISO strings. JSON columns hold structured data.
+
+| Table | Purpose | Key columns |
+|---|---|---|
+| `settings` | Single-row app settings | `voice`, `ptt_key`, `mic_device_id`, `default_duration_min`, `interviewer_model`, `interviewer_effort` |
+| `resumes` | Uploaded resume + condensed version | `id`, `raw_text`, `condensed_md` (≤ ~400 tokens), `created_at`, `is_active` |
+| `interviews` | One row per interview | `id`, `type`, `config_json` (tech, level, focus, duration), `status`, `started_at`, `ended_at`, `end_reason`, `sdk_session_id`, `compaction_md` |
+| `turns` | Every message | `id`, `interview_id`, `phase` (`interview` / `debrief`), `role` (`candidate` / `interviewer` / `system`), `text`, `started_at`, `ended_at`, `usage_json` |
+| `board_items` | What the interviewer showed | `id`, `interview_id`, `kind` (`code` / `text` / `mermaid` / `table`), `title`, `language`, `content`, `created_at` |
+| `workspace_snapshots` | What the interviewer last saw of each file (for diffs) | `interview_id`, `path`, `content_hash`, `content`, `seen_at` |
+| `evaluations` | Result of scoring | `interview_id`, `overall` (0–100), `dimensions_json`, `report_json`, `hire_signal`, `created_at` |
+| `digests` | Short memory of each interview | `interview_id`, `type`, `digest_md` (≤ ~400 tokens), `questions_json` (questions asked) |
+| `memory_items` | Atomic remembered facts | `id`, `kind`, `type_tags`, `text`, `importance` 1–5, `evidence_count`, `first_seen`, `last_seen`, `status` (`active` / `resolved` / `archived`), `pinned` |
+| `profile` | Single-row candidate profile | `profile_md` (≤ ~500 tokens), `updated_at` |
+| `usage` | Token and voice usage per interview | `interview_id`, `model`, `input`, `cache_read`, `cache_write`, `output`, `stt_seconds`, `tts_chars` |
+| `fts_memory` | FTS5 index over digests + transcript chunks | `interview_id`, `source`, `text` |
+
+Workspace files are **real files** in `data/workspaces/<interviewId>/`, so LLD answers are a normal folder tree.
+
+---
+
+## 4. Token strategy (the most important non-functional requirement)
+
+**Goal:** a 30–45 minute interview should cost a small fraction of the 5-hour subscription window.
+
+1. **Strip Claude Code's default baggage.** The Agent SDK normally loads Claude Code's large system prompt, all built-in tools, and every CLAUDE.md. We pass:
+   - `systemPrompt: <our string>` (replaces the default entirely),
+   - `tools: []` (no built-in tools),
+   - `settingSources: []` (no CLAUDE.md or settings files),
+   - `strictMcpConfig: true` + env `ENABLE_CLAUDEAI_MCP_SERVERS=false` (**critical**: without these the account's claude.ai connectors attach ~153k tokens of tool schemas from turn 2 on — measured in F0.4),
+   - env `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (keeps the developer's auto-memory out),
+   - `cwd` outside the repo (`~/.interview-prep/claude`), so interview sessions don't mix with dev sessions,
+   - only our 5 small in-process MCP tools.
+
+   All of this lives in one place: `apps/server/src/claude/options.ts` → `isolatedClaudeOptions()`. Every Claude call must use it.
+
+   Target: system prompt plus tools **≤ 4k tokens**.
+2. **One long-lived session per interview** (Agent SDK streaming-input mode). Every turn reuses the same prefix, so it is served from the **prompt cache**: cached input is far cheaper and faster than fresh input. Turns arrive seconds to minutes apart, well inside the cache lifetime.
+3. **Stable prefix, dynamic tail.** These go in the system prompt and never change mid-interview:
+   - persona,
+   - playbook for the interview type,
+   - candidate brief,
+   - condensed resume.
+
+   Changing data (the clock) goes only in the user message as a tiny tag like `[12:30 / 30:00]`.
+4. **Short spoken replies.** The persona tells the interviewer to speak like a human, usually 1–4 sentences. Long content goes to the board.
+5. **Code only on demand, as diffs.** The candidate's files are **never** attached automatically. The interviewer calls `read_workspace`, which returns:
+   - a file tree,
+   - full content only for files it has never seen,
+   - a unified diff for changed files,
+   - nothing for unchanged files.
+
+   The candidate can also press **Share** (⌘↵).
+6. **Whiteboard as text, not images.** HLD diagrams are converted to a compact text graph (nodes, labels, arrows) before Claude sees them.
+7. **Compaction.** When the live context passes about 30k tokens (measured from `usage`):
+   - Haiku writes "interview so far" notes covering questions, answers, quality and open threads.
+   - We start a new session with prefix + notes + the last ~4 turns.
+
+   This breaks the cache once, but keeps every later turn small.
+8. **Right model for each job.**
+
+   | Job | Model and effort |
+   |---|---|
+   | Live interviewing | Opus 5.5, medium |
+   | Scoring, once per interview | Opus 5.5, high |
+   | Summaries, compaction, memory, resume condensing | Haiku 5.5 |
+
+9. **Measure everything.** Every turn stores `input / cache_read / cache_write / output` tokens. Phase 5 shows them, so the strategy is verified, not assumed.
+
+Expected shape per live turn after the first: ~4–8k cached input, ~100–300 fresh input, ~60–200 output tokens.
+
+---
+
+## 5. Memory design ("remember like a human")
+
+Three layers, from always-present to rarely-loaded:
+
+| Layer | Size | When loaded | Content |
+|---|---|---|---|
+| **Profile** | ≤ ~500 tokens | Every interview (in the brief) | Who the candidate is, level, goals, persistent strengths and weaknesses, trend |
+| **Brief** (built per interview) | ≤ ~600 tokens total incl. profile | Start of each interview | Profile + top memory items for *this* interview type + questions already asked in this type (to avoid repeats) |
+| **Digests + memory items** | ~400 tokens each | Only through `recall_memory` | What happened in each past interview |
+| **Raw transcripts** | Large | Never loaded whole; FTS5 snippets only | Full record |
+
+**Writing memory** (after each interview, Haiku):
+1. **Digest:** a short summary of the interview, the debrief and the evaluation.
+2. **Atomic memory items:** facts such as "weak at cache invalidation", "explains trade-offs well", or "asked: design a URL shortener". Each item has a kind, type tags and an importance from 1 to 5.
+
+**Consolidation (the "forgetting" part):**
+- Merge duplicate items; each repeat raises `evidence_count` and `importance`.
+- A weakness that later scores well is marked `resolved`.
+- Items with low importance that haven't been seen for a long time are archived.
+- The profile is rewritten within its token budget. **Pinned** items are never forgotten.
+
+**Retrieving memory:**
+- **Proactively:** the brief goes in the cached prefix, so it is cheap on every turn.
+- **On demand:** the interviewer calls `recall_memory("redis consistency")`. It gets back the top 3 FTS5 snippets, ≤ 300 tokens in total. The persona says to use it sparingly, for example when a topic from a past interview comes up.
+
+---
+
+## 6. Interviewer tools (in-process MCP via `createSdkMcpServer`)
+
+| Tool | Input | Effect | Returns |
+|---|---|---|---|
+| `show_on_board` | `kind`, `title`, `content`, `language?` | Adds an item to the board, saved in `board_items` | `"shown"` |
+| `read_workspace` | `paths?` | Reads candidate files and diffs them against the last snapshot | Tree + new files + diffs (size-capped) |
+| `seed_workspace` | `files[{path, content}]` | Puts starter files in the candidate workspace (machine coding) | `"seeded"` |
+| `recall_memory` | `query` | FTS5 search over digests + transcript chunks | ≤ 3 snippets, ≤ 300 tokens |
+| `end_interview` | `reason` | Moves the interview to wrap-up, after the closing line is spoken | `"ending"` |
+
+The SDK must be configured so these tools run **without permission prompts**, for example with `allowedTools` listing exactly these.
+
+---
+
+## 7. Interview state machine
+
+```
+setup ─► connecting ─► live ─► wrapping ─► evaluating ─► report ─► debrief? ─► closed
+                         │  ▲
+                         ▼  │
+                        paused
+```
+
+- **wrapping:** the interviewer says a closing line, then all mic input stops.
+- **evaluating:** the evaluator runs. The UI shows a calm "evaluating" state.
+- **debrief:** optional; uses the same voice loop with the mentor persona and the report in context.
+- State is saved in `interviews.status`. Refreshing the page or restarting the server resumes the right screen, and a live session is restored with SDK `resume`.
+
+---
+
+## 8. WebSocket protocol (`packages/shared/src/protocol.ts`)
+
+Client → server: `ptt.start`, binary audio frames, `ptt.stop`, `ptt.cancel`, `text.answer`, `workspace.share`, `interview.end`, `interview.pause`, `interview.resume`, `tts.stop`.
+
+Server → client: `stt.partial`, `stt.final`, `interviewer.delta` (text), `tts.audio` (binary + seq), `tts.done`, `board.item`, `workspace.seeded`, `clock.tick`, `state.changed`, `error`.
+
+Every message has `type` and `interviewId`. Binary audio frames carry a small header (direction, seq).
+
+---
+
+## 9. Design language (summary; full tokens in Phase 0)
+
+- **Background:** `#0B0D12` · **Panels:** `#12151C` · **Raised:** `#181C25` · **Borders:** `#232838`
+- **Text:** `#E7EAF0` · **Muted text:** `#8A93A6` · **Accent:** soft indigo `#7C9CFF` · **Success:** `#3ECF8E` · **Warning:** `#F5B84A` · **Danger:** `#FF6B6B`
+- **Font:** Inter (UI), JetBrains Mono (code). Spacing on an 8 px grid; generous padding; radius 12–16 px.
+- **One primary action per screen.** Secondary actions stay quiet. Motion is short (150–250 ms) and purposeful.
+- **The interview room is calm:** the interviewer orb pulses with the voice level, captions sit underneath, and the workspace slides in only when it's needed.
+
+---
+
+## 10. Decision log
+
+| Date | Decision | Reason |
+|---|---|---|
+| 2026-12-07 | Deepgram Aura-2 for TTS | Bake-off: local models were either too slow on the M2 Air (Dia2, Fish S2 Pro, Qwen 1.7B) or less natural; cloud gives speed + quality, and the $200 credit covers hundreds of interviews. |
+| 2026-12-07 | Deepgram Nova-3 for STT, behind an `SttProvider` interface | Checked cost: push-to-talk only bills while recording (~15 min per 30-min interview) → ~$0.10–0.15 per interview at $0.0048–0.0077/min + keyterms. TTS is ~$0.45 per interview, so STT is ~20% of spend: ~330 interviews per $200 credit instead of ~440. The difference is small. Deepgram gives live captions, keyterms and zero local RAM (the M2 hit memory pressure in the voice tests). If credit runs low, swap in local Parakeet (MLX) through the same interface. |
+| 2026-12-07 | Agent SDK with `tools: []`, `settingSources: []`, custom `systemPrompt` | Verified in SDK 0.3.x types; removes Claude Code's default prompt, tools and CLAUDE.md from every request. |
+| 2026-12-07 | Also `strictMcpConfig: true`, env `ENABLE_CLAUDEAI_MCP_SERVERS=false` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `cwd` = `~/.interview-prep/claude`, `ANTHROPIC_API_KEY` stripped from the child env (`isolatedClaudeOptions()`) | F0.4 spike: claude.ai connectors added **152,878 tokens** per request from turn 2 (context 1.9k → 163k). Auto-memory leaked the dev `MEMORY.md`. A cwd inside the git repo resolves to the repo root, mixing interview sessions with dev sessions. All fixed; context now grows ~200 tokens/turn. |
+| 2026-12-07 | Default voice **Aura-2 Arcas** (`aura-2-arcas-en`, male, American, natural/smooth/clear) | User's pick from 8 samples in F0.5. Stored as the `settings.voice` default and `DEFAULT_VOICE` in `@ip/shared`. |
+| 2026-12-07 | Opus 5.5 always emits a short thinking block before replying (adaptive thinking); `thinking: {type:'disabled'}` / `setMaxThinkingTokens(0)` did not stop it after turn 1 | F0.4. Thinking is ~100–200 tokens and the main TTFT cost (median first text 1.5–2.5 s across runs). Model/effort stay as the user chose; F1.8 tunes latency (e.g. speak while streaming, Sonnet/low effort as settings options). |
+
+## 11. Measured numbers (fill in during Phase 0 / Phase 1)
+
+| Metric | Target | Measured |
+|---|---|---|
+| System prompt + tool tokens | ≤ 4k | **~1.6k** incl. turn-1 message and ~800 tokens of fixed CLI attachments (F0.4, 1.4k-char persona + 1 tool) |
+| Cache-read share of input, turns 2+ | ≥ 90% | **90.3%** over 9 turns (Opus 5.5 medium); context grows ~200 tokens/turn; **94%** on the first turn after `resume` in a new process |
+| Claude time to first text (turns 2+) | — | **median 1.5–2.5 s** (Opus 5.5 medium; varies run to run; 0.9–3.5 s range, tool-call turns 5–6 s). Opus low: 2.8 s · Sonnet 5.5 medium: 2.0 s (5-turn samples, noisy) |
+| Stop-talking → first interviewer audio | ≤ 2.5 s | — |
+| Aura-2 time to first audio byte | ≤ 400 ms | **median 362 ms** (355 / 362 / 501 ms per sentence, streaming WS, linear16 24 kHz). Opening the socket costs **~1.3 s** → open it when the interview starts and keep it warm (F1.5). |
+| Nova-3 `Finalize` → final transcript | ≤ 500 ms | **360 ms** (16 kHz linear16, interim results on). Keyterms Redis / Kafka / idempotent all transcribed correctly. |
+| Tokens per 30-min interview (input / cached / output) | — | — |
+| Deepgram cost per 30-min interview | ~$0.60 (TTS ~$0.45 + STT ~$0.12) | Rates confirmed in F0.5 spike: TTS $0.030 / 1k chars, STT $0.0077/min + $0.0013/min keyterms (spike run: 1,482 chars = $0.044, 14 s STT = $0.002). Real per-interview totals come from the `usage` table in Phase 1+. |
