@@ -1,5 +1,5 @@
 import type { Database } from 'better-sqlite3';
-import { ulid } from 'ulid';
+import { newId } from '../id.js';
 import type { InterviewStatus, InterviewType } from '@ip/shared';
 
 export interface InterviewRow {
@@ -41,8 +41,7 @@ const toRow = (r: Raw): InterviewRow => ({
 export function interviewsRepo(db: Database) {
   const byId = db.prepare<[string], Raw>('SELECT * FROM interviews WHERE id = ?');
   return {
-    create(type: InterviewType, config: Record<string, unknown>): InterviewRow {
-      const id = ulid();
+    create(type: InterviewType, config: Record<string, unknown>, id: string = newId()): InterviewRow {
       db.prepare('INSERT INTO interviews (id, type, config_json, created_at) VALUES (?, ?, ?, ?)').run(
         id,
         type,

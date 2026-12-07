@@ -59,8 +59,8 @@ A **local web app** for realistic mock interviews by voice.
 | # | Phase | File | Goal in one line | Status |
 |---|---|---|---|---|
 | 0 | Foundations & spikes | [phase-0-foundations.md](phase-0-foundations.md) | Repo, config, DB, design system; prove Claude SDK + Deepgram work as planned | ✅ |
-| 1 | Voice loop | [phase-1-voice-loop.md](phase-1-voice-loop.md) | Push-to-talk → transcript → Claude → natural voice reply, fast | 🟡 |
-| 2 | Interview engine | [phase-2-interview-engine.md](phase-2-interview-engine.md) | Setup screen, interview types, human-like interviewer, timer, ending, compaction | ⬜ |
+| 1 | Voice loop | [phase-1-voice-loop.md](phase-1-voice-loop.md) | Push-to-talk → transcript → Claude → natural voice reply, fast | ✅ |
+| 2 | Interview engine | [phase-2-interview-engine.md](phase-2-interview-engine.md) | Setup screen, interview types, human-like interviewer, timer, ending, compaction | 🟡 |
 | 3 | Workspace | [phase-3-workspace.md](phase-3-workspace.md) | Interviewer board, code editor, file tree for LLD, HLD whiteboard | ⬜ |
 | 4 | Evaluation & debrief | [phase-4-evaluation-and-debrief.md](phase-4-evaluation-and-debrief.md) | Score + report at the end, then optional post-interview discussion | ⬜ |
 | 5 | Dashboard & history | [phase-5-dashboard.md](phase-5-dashboard.md) | Progress per interview type, history, usage | ⬜ |

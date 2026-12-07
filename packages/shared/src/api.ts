@@ -7,3 +7,10 @@ export interface HealthResponse {
 }
 
 export const SERVER_PORT_DEFAULT = 4317;
+
+export interface SettingsPatch {
+  voice?: string;
+  pttKey?: string;
+  micDeviceId?: string | null;
+  defaultDurationMin?: number;
+}

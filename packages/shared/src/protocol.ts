@@ -1,0 +1,91 @@
+/**
+ * WebSocket protocol between the interview room and the server (plan/architecture.md §8).
+ *
+ * Socket URL: `/ws?interviewId=<id>`. JSON text frames carry the messages below; binary frames
+ * carry audio:
+ *   client → server: raw mic audio, 16-bit little-endian mono PCM @ 16 kHz (MIC_SAMPLE_RATE).
+ *   server → client: TTS audio with a 9-byte header (see encodeAudioFrame), PCM @ 24 kHz.
+ */
+
+export const MIC_SAMPLE_RATE = 16_000;
+export const TTS_SAMPLE_RATE = 24_000;
+
+export type InterviewerState = 'idle' | 'thinking' | 'speaking';
+
+export type ClientMessage =
+  | { type: 'ptt.start' }
+  | { type: 'ptt.stop' }
+  | { type: 'ptt.cancel' }
+  | { type: 'text.answer'; text: string }
+  | { type: 'tts.stop' };
+
+/** Per-turn latency breakdown in ms (F1.8). `null` = stage didn't happen (e.g. typed answer). */
+export interface TurnMetrics {
+  replyId: number;
+  stopToFinal: number | null;
+  finalToFirstDelta: number | null;
+  firstDeltaToSentence: number | null;
+  sentenceToFirstAudio: number | null;
+  firstAudioToPlayback: number | null;
+  /** Candidate stopped (or sent text) → interviewer audio starts playing. */
+  total: number | null;
+}
+
+export interface TranscriptTurn {
+  id: string;
+  role: 'candidate' | 'interviewer';
+  text: string;
+  /** True if the interviewer was cut off by the candidate (barge-in). */
+  interrupted?: boolean;
+}
+
+export type ServerMessage =
+  | { type: 'session.ready'; interviewId: string; transcript: TranscriptTurn[] }
+  | { type: 'stt.partial'; text: string }
+  | { type: 'stt.final'; turn: TranscriptTurn }
+  | { type: 'stt.empty' }
+  | { type: 'interviewer.state'; state: InterviewerState; replyId?: number }
+  | { type: 'interviewer.delta'; replyId: number; text: string }
+  | { type: 'interviewer.done'; replyId: number; turn: TranscriptTurn }
+  | { type: 'tts.done'; replyId: number }
+  | { type: 'turn.metrics'; metrics: TurnMetrics }
+  | { type: 'error'; code: ErrorCode; message: string; fatal?: boolean };
+
+export type ErrorCode =
+  | 'claude_not_logged_in'
+  | 'claude_usage_limit'
+  | 'claude_error'
+  | 'stt_failed'
+  | 'tts_failed'
+  | 'bad_request';
+
+// ---- binary TTS frames ---------------------------------------------------------------------
+
+export const AUDIO_FRAME_HEADER = 9;
+export const AUDIO_KIND_TTS = 1;
+
+/** [u8 kind][u32 replyId][u32 seq][PCM …], little-endian. */
+export function encodeAudioFrame(replyId: number, seq: number, pcm: Uint8Array): Uint8Array {
+  const out = new Uint8Array(AUDIO_FRAME_HEADER + pcm.byteLength);
+  const view = new DataView(out.buffer);
+  view.setUint8(0, AUDIO_KIND_TTS);
+  view.setUint32(1, replyId, true);
+  view.setUint32(5, seq, true);
+  out.set(pcm, AUDIO_FRAME_HEADER);
+  return out;
+}
+
+export function decodeAudioFrame(buf: ArrayBuffer): {
+  kind: number;
+  replyId: number;
+  seq: number;
+  pcm: ArrayBuffer;
+} {
+  const view = new DataView(buf);
+  return {
+    kind: view.getUint8(0),
+    replyId: view.getUint32(1, true),
+    seq: view.getUint32(5, true),
+    pcm: buf.slice(AUDIO_FRAME_HEADER),
+  };
+}

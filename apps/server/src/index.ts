@@ -1,6 +1,7 @@
 import { loadEnvFile, parseConfig } from './config.js';
 import { openDb } from './db/index.js';
 import { buildApp } from './app.js';
+import { SessionRegistry } from './interview/registry.js';
 
 loadEnvFile();
 const parsed = parseConfig(process.env);
@@ -11,7 +12,8 @@ if (!parsed.ok) {
 const { config } = parsed;
 
 const db = openDb(config.dataDir);
-const app = await buildApp({ config, db }, { logger: true });
+const sessions = new SessionRegistry(config, db);
+const app = await buildApp({ config, db, sessions }, { logger: true });
 
 const shutdown = async () => {
   await app.close();

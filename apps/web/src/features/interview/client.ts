@@ -1,0 +1,356 @@
+import {
+  AUDIO_KIND_TTS,
+  decodeAudioFrame,
+  type ClientMessage,
+  type ErrorCode,
+  type ServerMessage,
+  type TranscriptTurn,
+  type TurnMetrics,
+} from '@ip/shared';
+import { unlockAudio } from '@/audio/context';
+import { MicCapture, type MicError } from '@/audio/mic';
+import { PcmPlayer } from '@/audio/player';
+
+export type Phase = 'idle' | 'recording' | 'transcribing' | 'thinking' | 'speaking';
+export type Connection = 'connecting' | 'open' | 'reconnecting' | 'missing';
+export type MicState = 'unknown' | 'ready' | MicError;
+
+export interface StreamingReply {
+  replyId: number;
+  text: string;
+  /** Characters of `text` to show (paced roughly with the voice). */
+  shown: number;
+  done: boolean;
+}
+
+export interface InterviewSnapshot {
+  connection: Connection;
+  phase: Phase;
+  mic: MicState;
+  transcript: TranscriptTurn[];
+  partial: string;
+  streaming: StreamingReply | null;
+  recordingSince: number | null;
+  metrics: TurnMetrics[];
+}
+
+export interface Notice {
+  tone: 'info' | 'warning' | 'danger';
+  title: string;
+  description?: string;
+  code?: ErrorCode | 'stt_empty' | 'reconnecting';
+}
+
+/** Speaking rate used to reveal interviewer text in step with the voice (~165 wpm). */
+const REVEAL_CHARS_PER_S = 15;
+const MAX_METRICS = 30;
+
+/**
+ * Everything the interview room needs, outside React: socket (with reconnect), mic, player
+ * and turn state. React subscribes via `useSyncExternalStore`.
+ */
+export class InterviewClient {
+  private ws: WebSocket | null = null;
+  private listeners = new Set<() => void>();
+  private noticeListeners = new Set<(n: Notice) => void>();
+  private retry = 0;
+  private retryTimer: number | undefined;
+  private disposed = false;
+  private revealTimer: number | undefined;
+  private stopPressedAt: number | null = null;
+  private pendingMetrics = new Map<number, TurnMetrics>();
+  private firstFrameAt = new Map<number, number>();
+  private ttsDone = new Set<number>();
+  readonly mic: MicCapture;
+  readonly player: PcmPlayer;
+
+  snap: InterviewSnapshot = {
+    connection: 'connecting',
+    phase: 'idle',
+    mic: 'unknown',
+    transcript: [],
+    partial: '',
+    streaming: null,
+    recordingSince: null,
+    metrics: [],
+  };
+
+  constructor(
+    readonly interviewId: string,
+    private micDeviceId: string | null,
+  ) {
+    this.mic = new MicCapture((pcm) => this.sendBinary(pcm));
+    this.player = new PcmPlayer({
+      onStart: (replyId, atMs) => this.onPlaybackStart(replyId, atMs),
+      onIdle: (replyId) => {
+        if (this.ttsDone.has(replyId) && this.snap.phase === 'speaking') this.set({ phase: 'idle' });
+      },
+    });
+    this.connect();
+    this.revealTimer = window.setInterval(() => this.tickReveal(), 80);
+  }
+
+  // ---- store plumbing ---------------------------------------------------------------------
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+  getSnapshot = () => this.snap;
+
+  onNotice(fn: (n: Notice) => void): () => void {
+    this.noticeListeners.add(fn);
+    return () => void this.noticeListeners.delete(fn);
+  }
+
+  private set(patch: Partial<InterviewSnapshot>) {
+    this.snap = { ...this.snap, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  private notify(n: Notice) {
+    for (const l of this.noticeListeners) l(n);
+  }
+
+  // ---- socket -----------------------------------------------------------------------------
+
+  private connect() {
+    if (this.disposed) return;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(
+      `${proto}://${location.host}/ws?interviewId=${encodeURIComponent(this.interviewId)}`,
+    );
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => {
+      this.retry = 0;
+      this.set({ connection: 'open' });
+    };
+    ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) this.onAudio(e.data);
+      else this.onMessage(JSON.parse(e.data as string) as ServerMessage);
+    };
+    ws.onclose = (e) => {
+      if (this.ws !== ws || this.disposed) return;
+      this.ws = null;
+      if (e.code === 4404) {
+        this.set({ connection: 'missing' });
+        return;
+      }
+      // Interrupted mid-recording: nothing was sent, so just reset.
+      if (this.snap.phase === 'recording' || this.snap.phase === 'transcribing') {
+        this.mic.stopRecording();
+        this.set({ phase: 'idle', recordingSince: null, partial: '' });
+      }
+      this.set({ connection: 'reconnecting' });
+      if (this.retry === 1)
+        this.notify({
+          tone: 'warning',
+          title: 'Connection lost',
+          description: 'Reconnecting…',
+          code: 'reconnecting',
+        });
+      const delay = Math.min(8000, 400 * 2 ** this.retry++);
+      this.retryTimer = window.setTimeout(() => this.connect(), delay);
+    };
+  }
+
+  private send(msg: ClientMessage) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  private sendBinary(data: ArrayBuffer) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
+  }
+
+  private onMessage(msg: ServerMessage) {
+    switch (msg.type) {
+      case 'session.ready':
+        this.set({ transcript: msg.transcript, streaming: null });
+        break;
+      case 'stt.partial':
+        if (this.snap.phase === 'recording' || this.snap.phase === 'transcribing')
+          this.set({ partial: msg.text });
+        break;
+      case 'stt.final':
+        this.set({ transcript: [...this.snap.transcript, msg.turn], partial: '', phase: 'thinking' });
+        break;
+      case 'stt.empty':
+        this.set({ partial: '', phase: 'idle' });
+        this.notify({
+          tone: 'info',
+          title: "Didn't catch that",
+          description: 'Try again a little closer to the mic.',
+          code: 'stt_empty',
+        });
+        break;
+      case 'interviewer.state':
+        if (msg.state === 'thinking' && this.snap.phase !== 'recording') {
+          this.set({
+            phase: 'thinking',
+            streaming: { replyId: msg.replyId ?? 0, text: '', shown: 0, done: false },
+          });
+        }
+        break;
+      case 'interviewer.delta': {
+        const s = this.snap.streaming;
+        if (s && s.replyId === msg.replyId) this.set({ streaming: { ...s, text: s.text + msg.text } });
+        break;
+      }
+      case 'interviewer.done': {
+        const s = this.snap.streaming;
+        const transcript = [...this.snap.transcript, msg.turn];
+        if (s && s.replyId === msg.replyId) {
+          // Keep revealing in step with the voice; moved into the transcript once fully shown.
+          this.set({ transcript, streaming: { ...s, text: msg.turn.text, done: true } });
+        } else this.set({ transcript });
+        break;
+      }
+      case 'tts.done':
+        this.ttsDone.add(msg.replyId);
+        if (!this.player.playing && this.snap.phase !== 'recording' && this.snap.phase !== 'transcribing') {
+          this.set({ phase: 'idle' });
+        }
+        break;
+      case 'turn.metrics':
+        this.pendingMetrics.set(msg.metrics.replyId, msg.metrics);
+        break;
+      case 'error':
+        this.notify({ tone: 'danger', title: msg.message, code: msg.code });
+        if (msg.code.startsWith('claude') && this.snap.phase === 'thinking') this.set({ phase: 'idle' });
+        break;
+    }
+  }
+
+  private onAudio(buf: ArrayBuffer) {
+    const f = decodeAudioFrame(buf);
+    if (f.kind !== AUDIO_KIND_TTS) return;
+    if (this.snap.phase === 'recording') return; // barge-in already happened
+    if (!this.firstFrameAt.has(f.replyId)) this.firstFrameAt.set(f.replyId, performance.now());
+    this.player.push(f.replyId, f.pcm);
+  }
+
+  private onPlaybackStart(replyId: number, atMs: number) {
+    if (this.snap.phase === 'recording') return;
+    this.set({ phase: 'speaking' });
+    const m = this.pendingMetrics.get(replyId);
+    if (!m) return;
+    this.pendingMetrics.delete(replyId);
+    const done: TurnMetrics = {
+      ...m,
+      firstAudioToPlayback: this.firstFrameAt.has(replyId)
+        ? Math.round(atMs - this.firstFrameAt.get(replyId)!)
+        : null,
+      total: this.stopPressedAt === null ? null : Math.round(atMs - this.stopPressedAt),
+    };
+    this.stopPressedAt = null;
+    this.firstFrameAt.delete(replyId);
+    this.set({ metrics: [...this.snap.metrics, done].slice(-MAX_METRICS) });
+  }
+
+  /** Reveal interviewer text roughly as fast as it is spoken. */
+  private tickReveal() {
+    const s = this.snap.streaming;
+    if (!s) return;
+    const len = s.text.length;
+    const target = this.player.playing
+      ? Math.min(len, Math.ceil(this.player.position * REVEAL_CHARS_PER_S) + 12)
+      : this.ttsDone.has(s.replyId)
+        ? len // voice finished (or failed): show everything
+        : s.shown;
+    let shown = Math.max(s.shown, target);
+    if (shown < len) {
+      // Never cut a word in half: reveal up to the end of the current word.
+      const space = s.text.slice(shown).search(/\s/);
+      if (space !== -1) shown += space;
+      else if (s.done) shown = len;
+      else shown = Math.max(s.shown, s.text.lastIndexOf(' ', shown)); // last word still streaming
+    }
+    if (s.done && shown >= len) this.set({ streaming: null });
+    else if (shown !== s.shown) this.set({ streaming: { ...s, shown } });
+  }
+
+  // ---- push-to-talk -----------------------------------------------------------------------
+
+  /** Asks for mic access (called from a user gesture). */
+  async enableMic(): Promise<boolean> {
+    await unlockAudio();
+    try {
+      await this.mic.open(this.micDeviceId);
+      this.set({ mic: 'ready' });
+      return true;
+    } catch (err) {
+      this.set({ mic: ((err as { kind?: MicError }).kind ?? 'unknown') as MicState });
+      return false;
+    }
+  }
+
+  async setMicDevice(deviceId: string | null) {
+    this.micDeviceId = deviceId;
+    if (this.mic.isOpen) await this.enableMic();
+  }
+
+  /** Toggle: first press starts recording, second press stops and sends. */
+  async togglePtt() {
+    if (this.snap.phase === 'recording') this.stopPtt();
+    else await this.startPtt();
+  }
+
+  async startPtt() {
+    if (this.snap.connection !== 'open') return;
+    if (!this.mic.isOpen && !(await this.enableMic())) return;
+    await unlockAudio();
+    this.player.stop(); // barge-in: silence the interviewer immediately
+    const s = this.snap.streaming;
+    this.set({
+      phase: 'recording',
+      recordingSince: Date.now(),
+      partial: '',
+      streaming: s ? { ...s, shown: s.text.length, done: true } : null,
+    });
+    this.send({ type: 'ptt.start' });
+    this.mic.startRecording();
+  }
+
+  stopPtt() {
+    if (this.snap.phase !== 'recording') return;
+    this.mic.stopRecording();
+    this.stopPressedAt = performance.now();
+    this.send({ type: 'ptt.stop' });
+    this.set({ phase: 'transcribing', recordingSince: null });
+  }
+
+  cancelPtt() {
+    if (this.snap.phase !== 'recording') return;
+    this.mic.stopRecording();
+    this.send({ type: 'ptt.cancel' });
+    this.set({ phase: 'idle', recordingSince: null, partial: '' });
+  }
+
+  stopSpeaking() {
+    this.player.stop();
+    this.send({ type: 'tts.stop' });
+    const s = this.snap.streaming;
+    this.set({ phase: 'idle', streaming: s ? { ...s, shown: s.text.length, done: true } : null });
+  }
+
+  async sendText(text: string) {
+    const t = text.trim();
+    if (!t || this.snap.connection !== 'open') return false;
+    await unlockAudio();
+    this.player.stop();
+    this.stopPressedAt = performance.now();
+    this.send({ type: 'text.answer', text: t });
+    this.set({ phase: 'thinking' });
+    return true;
+  }
+
+  dispose() {
+    this.disposed = true;
+    clearTimeout(this.retryTimer);
+    clearInterval(this.revealTimer);
+    this.ws?.close();
+    this.mic.close();
+    this.player.stop();
+  }
+}

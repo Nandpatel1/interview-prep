@@ -60,6 +60,15 @@
       transform: translate(-50%, -50%) scale(1);
     }
   }
+  @keyframes breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.035);
+    }
+  }
   @keyframes slide-up {
     from {
       opacity: 0;
