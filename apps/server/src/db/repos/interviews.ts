@@ -1,17 +1,11 @@
 import type { Database } from 'better-sqlite3';
 import { newId } from '../id.js';
-import type { InterviewStatus, InterviewType } from '@ip/shared';
+import type { EndReason, InterviewConfig, InterviewInfo, InterviewStatus } from '@ip/shared';
 
-export interface InterviewRow {
-  id: string;
-  type: InterviewType;
-  config: Record<string, unknown>;
-  status: InterviewStatus;
-  createdAt: string;
-  startedAt: string | null;
-  endedAt: string | null;
-  endReason: string | null;
+export interface InterviewRow extends InterviewInfo {
   sdkSessionId: string | null;
+  compactionMd: string | null;
+  elapsedMs: number;
 }
 
 interface Raw {
@@ -24,27 +18,45 @@ interface Raw {
   ended_at: string | null;
   end_reason: string | null;
   sdk_session_id: string | null;
+  compaction_md: string | null;
+  elapsed_ms: number;
 }
 
-const toRow = (r: Raw): InterviewRow => ({
+const toRow = (r: Raw): InterviewRow => {
+  const config = JSON.parse(r.config_json) as Partial<InterviewConfig>;
+  return {
+    id: r.id,
+    // `type` is a column (for indexing) and part of the config; the column wins.
+    config: { level: 'mid', durationMin: 30, ...config, type: r.type } as InterviewConfig,
+    status: r.status as InterviewStatus,
+    createdAt: r.created_at,
+    startedAt: r.started_at,
+    endedAt: r.ended_at,
+    endReason: r.end_reason as EndReason | null,
+    sdkSessionId: r.sdk_session_id,
+    compactionMd: r.compaction_md,
+    elapsedMs: r.elapsed_ms,
+  };
+};
+
+/** The browser-facing part of a row. */
+export const toInfo = (r: InterviewRow): InterviewInfo => ({
   id: r.id,
-  type: r.type as InterviewType,
-  config: JSON.parse(r.config_json) as Record<string, unknown>,
-  status: r.status as InterviewStatus,
-  createdAt: r.created_at,
-  startedAt: r.started_at,
-  endedAt: r.ended_at,
-  endReason: r.end_reason,
-  sdkSessionId: r.sdk_session_id,
+  config: r.config,
+  status: r.status,
+  createdAt: r.createdAt,
+  startedAt: r.startedAt,
+  endedAt: r.endedAt,
+  endReason: r.endReason,
 });
 
 export function interviewsRepo(db: Database) {
   const byId = db.prepare<[string], Raw>('SELECT * FROM interviews WHERE id = ?');
   return {
-    create(type: InterviewType, config: Record<string, unknown>, id: string = newId()): InterviewRow {
+    create(config: InterviewConfig, id: string = newId()): InterviewRow {
       db.prepare('INSERT INTO interviews (id, type, config_json, created_at) VALUES (?, ?, ?, ?)').run(
         id,
-        type,
+        config.type,
         JSON.stringify(config),
         new Date().toISOString(),
       );
@@ -54,11 +66,43 @@ export function interviewsRepo(db: Database) {
       const r = byId.get(id);
       return r && toRow(r);
     },
+    /** Most recent non-playground interview's config (setup screen pre-fill, F2.1). */
+    lastConfig(): InterviewConfig | undefined {
+      const r = db
+        .prepare<[], Raw>(
+          `SELECT * FROM interviews WHERE json_extract(config_json, '$.playground') IS NULL
+             ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get();
+      return r && toRow(r).config;
+    },
+    /** Interviews that are started but not finished (to offer "rejoin"). */
+    active(): InterviewRow[] {
+      return db
+        .prepare<[], Raw>(
+          `SELECT * FROM interviews WHERE status IN ('connecting', 'live', 'paused', 'wrapping')
+             AND json_extract(config_json, '$.playground') IS NULL ORDER BY created_at DESC`,
+        )
+        .all()
+        .map(toRow);
+    },
     setStatus(id: string, status: InterviewStatus): void {
       db.prepare('UPDATE interviews SET status = ? WHERE id = ?').run(status, id);
     },
+    markStarted(id: string, at: string): void {
+      db.prepare('UPDATE interviews SET started_at = COALESCE(started_at, ?) WHERE id = ?').run(at, id);
+    },
+    markEnded(id: string, reason: EndReason, at: string): void {
+      db.prepare('UPDATE interviews SET ended_at = ?, end_reason = ? WHERE id = ?').run(at, reason, id);
+    },
+    setElapsed(id: string, ms: number): void {
+      db.prepare('UPDATE interviews SET elapsed_ms = ? WHERE id = ?').run(Math.round(ms), id);
+    },
     setSdkSession(id: string, sessionId: string): void {
       db.prepare('UPDATE interviews SET sdk_session_id = ? WHERE id = ?').run(sessionId, id);
+    },
+    setCompaction(id: string, md: string): void {
+      db.prepare('UPDATE interviews SET compaction_md = ? WHERE id = ?').run(md, id);
     },
   };
 }

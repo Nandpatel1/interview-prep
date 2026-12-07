@@ -7,12 +7,20 @@
  *   server → client: TTS audio with a 9-byte header (see encodeAudioFrame), PCM @ 24 kHz.
  */
 
+import type { ClockState, InterviewInfo } from './domain.js';
+
 export const MIC_SAMPLE_RATE = 16_000;
 export const TTS_SAMPLE_RATE = 24_000;
 
 export type InterviewerState = 'idle' | 'thinking' | 'speaking';
 
 export type ClientMessage =
+  /** The candidate is in the room and ready: the interviewer opens (F2.8). */
+  | { type: 'interview.start' }
+  /** "End interview" button, after the confirm dialog (F2.7). */
+  | { type: 'interview.end' }
+  | { type: 'interview.pause' }
+  | { type: 'interview.resume' }
   | { type: 'ptt.start' }
   | { type: 'ptt.stop' }
   | { type: 'ptt.cancel' }
@@ -40,7 +48,17 @@ export interface TranscriptTurn {
 }
 
 export type ServerMessage =
-  | { type: 'session.ready'; interviewId: string; transcript: TranscriptTurn[] }
+  | {
+      type: 'session.ready';
+      interviewId: string;
+      interview: InterviewInfo;
+      clock: ClockState;
+      transcript: TranscriptTurn[];
+    }
+  /** Interview status changed (architecture §7). */
+  | { type: 'state.changed'; interview: InterviewInfo; clock: ClockState }
+  /** Clock correction (sent on start/pause/resume and with every turn). */
+  | { type: 'clock'; clock: ClockState }
   | { type: 'stt.partial'; text: string }
   | { type: 'stt.final'; turn: TranscriptTurn }
   | { type: 'stt.empty' }
@@ -57,7 +75,9 @@ export type ErrorCode =
   | 'claude_error'
   | 'stt_failed'
   | 'tts_failed'
-  | 'bad_request';
+  | 'bad_request'
+  /** The action isn't allowed in the interview's current state (e.g. talking while paused). */
+  | 'bad_state';
 
 // ---- binary TTS frames ---------------------------------------------------------------------
 

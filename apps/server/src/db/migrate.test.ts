@@ -48,7 +48,7 @@ describe('migrations', () => {
     expect(r.settings.get().defaultDurationMin).toBe(30);
     expect(r.settings.update({ defaultDurationMin: 45 }).defaultDurationMin).toBe(45);
 
-    const iv = r.interviews.create('hld', { durationMin: 30 });
+    const iv = r.interviews.create({ type: 'hld', level: 'mid', durationMin: 30 });
     expect(r.interviews.get(iv.id)?.status).toBe('setup');
     r.usage.record({ interviewId: iv.id, input: 100, cacheRead: 900, ttsChars: 50 });
     expect(r.usage.totals(iv.id)).toMatchObject({ input: 100, cacheRead: 900, ttsChars: 50 });

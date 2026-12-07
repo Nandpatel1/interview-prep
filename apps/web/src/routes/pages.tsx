@@ -1,18 +1,5 @@
-import { Brain, FileText, History as HistoryIcon, Settings as SettingsIcon, Sparkles } from 'lucide-react';
+import { Brain, FileText, History as HistoryIcon, Settings as SettingsIcon } from 'lucide-react';
 import { PlaceholderPage } from './Placeholder';
-
-export function Setup() {
-  return (
-    <PlaceholderPage
-      title="New interview"
-      description="Pick a type, level and duration."
-      icon={<Sparkles size={24} />}
-      emptyTitle="Interview setup is on its way"
-      emptyText="Choose resume, tech-specific, DSA, LLD, HLD, database, behavioral or mixed — then start talking."
-      phase={2}
-    />
-  );
-}
 
 export function History() {
   return (

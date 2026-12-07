@@ -25,7 +25,7 @@ export function SegmentedControl<T extends string>({
       value={value}
       onValueChange={(v) => v && onChange(v as T)}
       aria-label={ariaLabel}
-      className={cn('inline-flex rounded-control border border-line bg-panel p-1', className)}
+      className={cn('inline-flex w-fit rounded-control border border-line bg-panel p-1', className)}
     >
       {options.map((o) => (
         <ToggleGroup.Item

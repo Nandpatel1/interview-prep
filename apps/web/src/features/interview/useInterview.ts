@@ -13,6 +13,8 @@ const EMPTY: InterviewSnapshot = {
   streaming: null,
   recordingSince: null,
   metrics: [],
+  interview: null,
+  clock: null,
 };
 const noop = () => () => {};
 

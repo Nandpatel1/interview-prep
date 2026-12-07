@@ -1,0 +1,38 @@
+import type { InterviewStatus } from '@ip/shared';
+
+/**
+ * Allowed status transitions (architecture §7):
+ * setup → connecting → live ⇄ paused → wrapping → evaluating → report → debrief? → closed
+ */
+const NEXT: Record<InterviewStatus, readonly InterviewStatus[]> = {
+  setup: ['connecting'],
+  connecting: ['live', 'wrapping'],
+  live: ['paused', 'wrapping'],
+  paused: ['live', 'wrapping'],
+  wrapping: ['evaluating'],
+  evaluating: ['report'],
+  report: ['debrief', 'closed'],
+  debrief: ['closed'],
+  closed: [],
+};
+
+export class InvalidTransition extends Error {
+  constructor(
+    readonly from: InterviewStatus,
+    readonly to: InterviewStatus,
+  ) {
+    super(`Can't go from "${from}" to "${to}"`);
+  }
+}
+
+export function canTransition(from: InterviewStatus, to: InterviewStatus): boolean {
+  return NEXT[from].includes(to);
+}
+
+export function assertTransition(from: InterviewStatus, to: InterviewStatus): void {
+  if (!canTransition(from, to)) throw new InvalidTransition(from, to);
+}
+
+/** The interview is over for the candidate: no more talking to the interviewer. */
+export const isFinished = (s: InterviewStatus) =>
+  s === 'wrapping' || s === 'evaluating' || s === 'report' || s === 'debrief' || s === 'closed';

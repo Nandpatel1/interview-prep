@@ -5,13 +5,19 @@ import type { Config } from './config.js';
 import { healthRoutes } from './routes/health.js';
 import { wsRoutes } from './routes/ws.js';
 import { settingsRoutes } from './routes/settings.js';
+import { interviewRoutes } from './routes/interviews.js';
+import { resumeRoutes } from './routes/resumes.js';
+import { voiceRoutes } from './routes/voice.js';
 import type { SessionRegistry } from './interview/registry.js';
+import type { OneShot } from './claude/oneshot.js';
 
 export interface AppDeps {
   config: Config;
   db: Database;
   /** Live interview sessions. Optional so route tests can build the app without voice/Claude. */
   sessions?: SessionRegistry;
+  /** Haiku calls (resume condensing); injectable for tests. */
+  oneShot?: OneShot;
 }
 
 export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
@@ -22,6 +28,9 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
   await app.register(websocket);
   await app.register(healthRoutes(deps), { prefix: '/api' });
   await app.register(settingsRoutes(deps), { prefix: '/api' });
+  await app.register(interviewRoutes(deps), { prefix: '/api' });
+  await app.register(resumeRoutes(deps), { prefix: '/api' });
+  await app.register(voiceRoutes(deps), { prefix: '/api' });
   app.addHook('onClose', async () => deps.sessions?.disposeAll());
   await app.register(wsRoutes(deps));
   return app;

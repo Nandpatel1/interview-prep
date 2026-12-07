@@ -37,6 +37,8 @@ export class ClaudeConversation {
   private closed = false;
   private sessionId: string | null;
   private lastError: string | undefined;
+  /** Text blocks seen in the current turn (a tool call between two blocks needs a separator). */
+  private textBlocks = 0;
 
   constructor(
     private readonly cfg: ConversationConfig,
@@ -103,7 +105,9 @@ export class ClaudeConversation {
         if (msg.type === 'system' && msg.subtype === 'init') this.setSession(msg.session_id);
         else if (msg.type === 'stream_event') {
           const ev = msg.event;
-          if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta')
+          if (ev.type === 'content_block_start' && ev.content_block.type === 'text') {
+            if (this.textBlocks++ > 0) this.events.onTextDelta('\n');
+          } else if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta')
             this.events.onTextDelta(ev.delta.text);
         } else if (msg.type === 'assistant' && msg.error) {
           this.lastError = msg.error;
@@ -123,12 +127,14 @@ export class ClaudeConversation {
             failure = classifyClaudeFailure(this.lastError, text);
           }
           this.lastError = undefined;
+          this.textBlocks = 0;
           this.events.onTurnEnd({ usage, failure });
         }
       }
     } catch (err) {
       if (!this.closed) {
         const text = err instanceof Error ? err.message : String(err);
+        this.textBlocks = 0;
         this.events.onTurnEnd({ usage: null, failure: classifyClaudeFailure(this.lastError, text) });
       }
     } finally {

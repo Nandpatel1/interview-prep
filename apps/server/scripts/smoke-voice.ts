@@ -61,6 +61,12 @@ const audio = new Map<number, Buffer[]>();
 let resolveDone!: () => void;
 const done = new Promise<void>((r) => (resolveDone = r));
 let bargeSent = false;
+// Phase 2: a fresh interview starts in `setup`; Begin first and let the opening line play.
+let opening = false;
+let resolveReady!: (status: string) => void;
+const ready = new Promise<string>((r) => (resolveReady = r));
+let resolveOpened!: () => void;
+const opened = new Promise<void>((r) => (resolveOpened = r));
 
 ws.on('message', (data, isBinary) => {
   if (isBinary) {
@@ -84,7 +90,8 @@ ws.on('message', (data, isBinary) => {
   const m = JSON.parse(data.toString()) as ServerMessage;
   switch (m.type) {
     case 'session.ready':
-      console.log(`${at()}  ready (${m.transcript.length} earlier turns)`);
+      console.log(`${at()}  ready (${m.interview.status}, ${m.transcript.length} earlier turns)`);
+      resolveReady(m.interview.status);
       break;
     case 'stt.partial':
       console.log(`${at()}  \x1b[2m… ${m.text}\x1b[0m`);
@@ -100,7 +107,10 @@ ws.on('message', (data, isBinary) => {
       break;
     case 'tts.done':
       console.log(`${at()}  tts.done`);
-      if (!barge) resolveDone();
+      if (opening) {
+        opening = false;
+        resolveOpened();
+      } else if (!barge) resolveDone();
       break;
     case 'error':
       console.log(`${at()}  ✖ ${m.code}: ${m.message}`);
@@ -114,7 +124,15 @@ ws.on('message', (data, isBinary) => {
 });
 
 ws.on('open', async () => {
-  await new Promise((r) => setTimeout(r, 2500)); // let Claude + TTS warm up, like a human would
+  if ((await ready) === 'setup') {
+    opening = true;
+    console.log(`${at()}  ▶ interview.start`);
+    ws.send(JSON.stringify({ type: 'interview.start' }));
+    await opened;
+    audio.clear();
+    firstAudio = 0;
+  }
+  await new Promise((r) => setTimeout(r, 1500)); // a human pause before answering
   if (typed) {
     stopAt = performance.now();
     console.log(`${at()}  ⌨ text.answer`);

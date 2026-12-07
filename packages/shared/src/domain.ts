@@ -39,3 +39,55 @@ export interface AppSettings {
 
 /** Default interviewer voice — chosen by the user in F0.5. */
 export const DEFAULT_VOICE = 'aura-2-arcas-en';
+
+export const LEVELS = ['junior', 'mid', 'senior', 'staff'] as const;
+export type Level = (typeof LEVELS)[number];
+
+/** How an interview ended (F2.7). */
+export const END_REASONS = ['interviewer', 'candidate_voice', 'candidate_button', 'time_cap'] as const;
+export type EndReason = (typeof END_REASONS)[number];
+
+/** What the candidate chose on the setup screen (F2.1). Stored in `interviews.config_json`. */
+export interface InterviewConfig {
+  type: InterviewType;
+  level: Level;
+  durationMin: number;
+  /** Technology-specific interviews: the chosen tech, e.g. "Spring Boot". */
+  tech?: string;
+  /** Optional "Target role or company". */
+  role?: string;
+  /** Optional "Anything to focus on?". */
+  focus?: string;
+  /** Set when the interview uses a resume (resume type, or mixed when one exists). */
+  resumeId?: string;
+  /** Phase 1 playground interview (`/interview/test`). */
+  playground?: boolean;
+}
+
+/** Interview as the browser sees it. */
+export interface InterviewInfo {
+  id: string;
+  config: InterviewConfig;
+  status: InterviewStatus;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  endReason: EndReason | null;
+}
+
+/** Server-side interview clock (F2.6). The browser interpolates while `running`. */
+export interface ClockState {
+  elapsedMs: number;
+  plannedMs: number;
+  running: boolean;
+}
+
+export interface Resume {
+  id: string;
+  name: string;
+  condensedMd: string;
+  isActive: boolean;
+  createdAt: string;
+  /** Length of the original text, for display only (the raw text never goes to the browser list). */
+  rawChars: number;
+}

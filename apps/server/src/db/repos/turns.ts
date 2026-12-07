@@ -25,23 +25,41 @@ export function turnsRepo(db: Database) {
     `INSERT INTO turns (id, interview_id, phase, role, text, started_at, ended_at, usage_json, interrupted)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
+  const ftsInsert = db.prepare(
+    `INSERT INTO fts_memory (interview_id, source, text) VALUES (?, 'transcript', ?)`,
+  );
   return {
     add(t: NewTurn): TranscriptTurn {
       const id = newId();
-      insert.run(
-        id,
-        t.interviewId,
-        t.phase ?? 'interview',
-        t.role,
-        t.text,
-        t.startedAt,
-        t.endedAt ?? null,
-        t.usage === undefined ? null : JSON.stringify(t.usage),
-        t.interrupted ? 1 : 0,
-      );
+      db.transaction(() => {
+        insert.run(
+          id,
+          t.interviewId,
+          t.phase ?? 'interview',
+          t.role,
+          t.text,
+          t.startedAt,
+          t.endedAt ?? null,
+          t.usage === undefined ? null : JSON.stringify(t.usage),
+          t.interrupted ? 1 : 0,
+        );
+        // F2.9: transcript chunks are searchable for memory recall (Phase 6).
+        if (t.role !== 'system' && (t.phase ?? 'interview') === 'interview') {
+          ftsInsert.run(t.interviewId, `${t.role === 'candidate' ? 'Candidate' : 'Interviewer'}: ${t.text}`);
+        }
+      })();
       // 'system' turns never reach the transcript panel; callers only show candidate/interviewer.
       const role = t.role as TranscriptTurn['role'];
       return { id, role, text: t.text, ...(t.interrupted ? { interrupted: true } : {}) };
+    },
+    /** Every interview-phase turn including system notes, oldest first (compaction input). */
+    log(interviewId: string): { role: NewTurn['role']; text: string }[] {
+      return db
+        .prepare<[string], { role: NewTurn['role']; text: string }>(
+          `SELECT role, text FROM turns WHERE interview_id = ? AND phase = 'interview'
+             ORDER BY started_at, id`,
+        )
+        .all(interviewId);
     },
     /** Candidate + interviewer turns for the transcript panel, oldest first. */
     transcript(interviewId: string): TranscriptTurn[] {

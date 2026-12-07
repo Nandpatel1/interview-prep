@@ -200,16 +200,16 @@
 
 | ID | Functionality | Status | Notes |
 |---|---|---|---|
-| F2.1 | Setup screen | ⬜ | |
-| F2.2 | Resume intake | ⬜ | |
-| F2.3 | Interview-type playbooks | ⬜ | |
-| F2.4 | Interviewer persona prompt | ⬜ | |
-| F2.5 | Context assembly (cache-friendly) | ⬜ | |
-| F2.6 | Clock & pacing | ⬜ | |
-| F2.7 | Ending the interview (3 ways) | ⬜ | |
-| F2.8 | State machine & persistence | ⬜ | |
-| F2.9 | Transcript persistence | ⬜ | |
-| F2.10 | Context compaction | ⬜ | |
-| F2.11 | Interview room layout v1 | ⬜ | |
+| F2.1 | Setup screen | ✅ | `/new` (`routes/Setup.tsx`): 8 type cards → details (tech picker with suggestions, level, 15/30/45/60/custom, role, focus) → ready check (mic level meter, voice sample via `GET /api/voice/sample`, cached per voice in `data/voice-samples/`). Pre-filled from `GET /api/interviews/last-config`. Start unlocks audio and the room auto-begins. Resume type requires a resume (inline intake); mixed uses one if active. |
+| F2.2 | Resume intake | ✅ | `POST /api/resumes` (pasted text, or a PDF body parsed with `unpdf`), Haiku condenses to the fixed markdown shape (measured ~425 tokens). Editable summary, several resumes, one active (`resumes.is_active`); only `condensed_md` reaches interviews. Haiku usage recorded as `background`. |
+| F2.3 | Interview-type playbooks | ✅ | `prompts/types/*.md` (8 files, ~400–580 tokens each): goal, timed structure, how to pick fresh problems, probing patterns, hint policy (`[hint]` tag), board/workspace use, rubric, and a `## Level` section; `playbookFor()` keeps only the chosen level line. Test asserts every type/level < 800 tokens. |
+| F2.4 | Interviewer persona prompt | ✅ | `prompts/persona.md` (~800 tokens): spoken style, human interviewing, clock tag + system notes, opening, meta requests, closing, `{{tools}}` filled from `TOOL_GUIDE` (only tools that exist; Phase 2 = `end_interview`). Measured first request: **2,918 tokens** incl. tools and CLI attachments (≤ 4k ✓). `[hint]` tags are stripped from speech/captions and logged as a system turn. |
+| F2.5 | Context assembly (cache-friendly) | ✅ | `interview/prompt.ts` `buildSystemPrompt()`: persona → playbook → session facts → brief (Phase 6) → condensed resume; built once per interview in the registry. Test: byte-identical output for equal inputs. Clock and notes only ever go in user messages. Measured cache reads 2.9k–3.9k on every later turn. |
+| F2.6 | Clock & pacing | ✅ | `interview/clock.ts`: starts on the interviewer's first audio, runs only while live AND someone is in the room, persisted in `interviews.elapsed_ms` (migration 003). `[mm:ss / mm:ss]` on every message; `(time check: ~N min left …)` at 80%, `(time is up — wrap up now)` at 100%, once each. Hard stop at planned + 5 min (waits for a recording/reply in progress) → server-requested goodbye, `time_cap`. Top-bar timer interpolates in the browser, amber in the last 20%. |
+| F2.7 | Ending the interview (3 ways) | ✅ | `end_interview(reason)` tool (in-process MCP, `alwaysLoad`) → `wrapping`; anything Claude writes after the tool call is dropped and the turn interrupted (a real run produced a 1.6k-char feedback monologue otherwise). Ends once the closing line has been spoken → `evaluating` (Phase 4 picks these up). Voice ("let's stop") → `candidate_voice`; button + confirm dialog → silence, `(candidate ended the interview …)`, one-line goodbye → `candidate_button`; 30 s safety timeout. Smoke-tested all paths with real Claude (`scripts/smoke-interview.ts`). |
+| F2.8 | State machine & persistence | ✅ | `interview/state.ts` transition table; the session refuses invalid actions with a `bad_state` error and broadcasts `state.changed`. Reload restores status, clock and transcript; server restart resumed the SDK session with a cache hit (3,050 cached tokens) and the interviewer carried on. Pause stops clock + mic + speech without any tokens; `(resumed after a break)` only after ≥ 1 min or if it cut the interviewer off. |
+| F2.9 | Transcript persistence | ✅ | Every turn saved with phase, timestamps, usage. Interviewer turns are saved once text AND speech are done; barged-in replies keep only what was heard (estimated from audio play time at ~15 chars/s) + `interrupted`. System notes (opening, time checks, hints) are saved as `system` turns. Candidate/interviewer turns are indexed in `fts_memory`. |
+| F2.10 | Context compaction | ✅ | `interview/compactor.ts`: after a saved reply, if input+cache+output ≥ `COMPACT_AT_TOKENS` (default 30k, env-configurable) Haiku writes ≤ ~600-token notes in the background; the next message goes to a fresh SDK session with notes + last 4 turns + the new turn; `sdk_session_id`/`compaction_md` updated. Real check (`scripts/compaction-check.ts`): the interviewer listed its earlier questions correctly and kept the open thread; first turn after compaction 3.1 s vs ~2 s before, system prompt still served from cache. |
+| F2.11 | Interview room layout v1 | ✅ | Top bar: type + level, timer, Pause/Resume, End interview (confirm dialog). Centre: orb, status line, captions; mic button + picker; "Type instead"; collapsible transcript below. Begin screen, paused overlay, "Interview complete" screen. Right side left free for the Phase 3 workspace. Checked at 1280×800. Dashboard shows a "Rejoin" card for unfinished interviews. |
 
-**Implemented: 0 / 11** · **Next up:** F2.1
+**Implemented: 11 / 11** · **Next up:** your voice run of the Definition of done (30-min LLD + 15-min behavioral), then Phase 3 (F3.1)

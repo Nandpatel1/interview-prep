@@ -1,28 +1,51 @@
-import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
-import { ArrowLeft, Keyboard, PanelRightClose, PanelRightOpen, SendHorizontal, VolumeX } from 'lucide-react';
-import { Badge, Button, EmptyState, Kbd, Tooltip } from '@/components/ui';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Keyboard,
+  Pause,
+  Play,
+  SendHorizontal,
+  Square,
+  VolumeX,
+} from 'lucide-react';
+import type { InterviewInfo } from '@ip/shared';
+import { Badge, Button, Dialog, DialogClose, EmptyState, Kbd, Spinner, Tooltip } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { matchesShortcut } from '@/lib/shortcut';
 import { useInterview } from '@/features/interview/useInterview';
 import { usePushToTalk } from '@/features/interview/usePushToTalk';
-import type { InterviewSnapshot } from '@/features/interview/client';
+import type { InterviewClient, InterviewSnapshot } from '@/features/interview/client';
 import { Orb } from '@/features/interview/components/Orb';
 import { MicButton } from '@/features/interview/components/MicButton';
 import { TranscriptPanel } from '@/features/interview/components/TranscriptPanel';
 import { LatencyOverlay } from '@/features/interview/components/LatencyOverlay';
 import { MicPermission, MicPicker } from '@/features/interview/components/MicSetup';
+import { LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
 
 const TRANSCRIPT_KEY = 'ip.transcriptOpen';
 
-/** The interview room (focus mode, no sidebar). Phase 1: free-form voice conversation. */
+const END_REASON_TEXT: Record<NonNullable<InterviewInfo['endReason']>, string> = {
+  interviewer: 'The interviewer wrapped up.',
+  candidate_voice: 'You asked to stop.',
+  candidate_button: 'You ended the interview.',
+  time_cap: 'Time ran out.',
+};
+
+/** The interview room (F2.11): focus mode, no sidebar. */
 export default function InterviewRoom() {
   const { id = 'test' } = useParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const autostart = (location.state as { autostart?: boolean } | null)?.autostart === true;
   const { client, snap, settings, setMicDevice } = useInterview(id);
   const ptt = settings?.pttKey ?? 'Alt+Space';
   usePushToTalk(client, ptt);
 
-  const [showTranscript, setShowTranscript] = useState(() => localStorage.getItem(TRANSCRIPT_KEY) !== '0');
+  const [showTranscript, setShowTranscript] = useState(() => localStorage.getItem(TRANSCRIPT_KEY) === '1');
   useEffect(() => localStorage.setItem(TRANSCRIPT_KEY, showTranscript ? '1' : '0'), [showTranscript]);
 
   const [showLatency, setShowLatency] = useState(false);
@@ -36,6 +59,22 @@ export default function InterviewRoom() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  const status = snap.interview?.status;
+  const notStarted =
+    status === 'setup' ||
+    (status === 'connecting' && snap.transcript.length === 0 && snap.phase === 'idle' && !snap.streaming);
+
+  // Coming straight from the setup screen: begin without another click (audio is unlocked).
+  const autoBegun = useRef(false);
+  useEffect(() => {
+    if (!client || !autostart || autoBegun.current || snap.connection !== 'open' || status !== 'setup')
+      return;
+    autoBegun.current = true;
+    void client.begin();
+    // Don't auto-begin again on reload (no user gesture then, so audio would be blocked).
+    void navigate(location.pathname, { replace: true, state: null });
+  }, [client, autostart, snap.connection, status, navigate, location.pathname]);
 
   if (snap.connection === 'missing') {
     return (
@@ -52,76 +91,89 @@ export default function InterviewRoom() {
     );
   }
 
+  if (!snap.interview || !client) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner />
+      </div>
+    );
+  }
+
+  const iv = snap.interview;
+  const finished =
+    status === 'evaluating' || status === 'report' || status === 'debrief' || status === 'closed';
   const { phase } = snap;
   const micReady = snap.mic === 'ready';
+  const canTalk = status === 'live' || status === 'connecting';
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-16 shrink-0 items-center justify-between border-b border-line px-5">
-        <Link to="/">
-          <Button variant="ghost" size="sm" icon={<ArrowLeft size={16} />}>
-            Leave
-          </Button>
-        </Link>
-        <div className="flex items-center gap-3">
-          <span className="text-sm font-medium">{id === 'test' ? 'Practice room' : 'Interview'}</span>
-          <ConnectionBadge state={snap.connection} />
-        </div>
-        <Tooltip content={showTranscript ? 'Hide transcript' : 'Show transcript'}>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="Toggle transcript"
-            onClick={() => setShowTranscript((v) => !v)}
-            icon={showTranscript ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          />
-        </Tooltip>
-      </header>
+      <TopBar client={client} snap={snap} interview={iv} finished={finished} notStarted={notStarted} />
 
       <div className="flex min-h-0 flex-1">
-        <main className="relative flex min-w-0 flex-1 flex-col items-center justify-center gap-8 px-8 pb-10">
-          <Orb client={client} phase={phase} />
-
-          <div className="flex min-h-28 w-full max-w-2xl flex-col items-center justify-start gap-3 text-center">
-            <StatusLine snap={snap} ptt={ptt} onStop={() => client?.stopSpeaking()} />
-            <Caption snap={snap} />
-          </div>
-
-          {micReady ? (
-            <div className="flex flex-col items-center gap-2">
-              <MicButton
-                client={client}
-                phase={phase}
-                recordingSince={snap.recordingSince}
-                disabled={snap.connection !== 'open'}
-              />
-              <MicPicker
-                ready={micReady}
-                value={settings?.micDeviceId ?? null}
-                onChange={(v) => void setMicDevice(v)}
-              />
-            </div>
+        <main className="relative flex min-w-0 flex-1 flex-col items-center px-8">
+          {finished ? (
+            <Complete interview={iv} turns={snap.transcript.length} />
           ) : (
-            <MicPermission state={snap.mic} onEnable={() => void client?.enableMic()} />
-          )}
+            <>
+              <div className="flex w-full flex-1 flex-col items-center justify-center gap-8 pt-6">
+                <Orb client={client} phase={phase} />
 
-          <TypeInstead
-            disabled={snap.connection !== 'open' || phase === 'recording'}
-            onSend={(t) => client?.sendText(t) ?? Promise.resolve(false)}
-          />
+                <div className="flex min-h-28 w-full max-w-2xl flex-col items-center justify-start gap-3 text-center">
+                  {notStarted ? (
+                    <BeginPrompt
+                      starting={autostart && status === 'setup'}
+                      micReady={micReady}
+                      onBegin={() => void client.begin()}
+                      disabled={snap.connection !== 'open'}
+                    />
+                  ) : (
+                    <>
+                      <StatusLine snap={snap} ptt={ptt} onStop={() => client.stopSpeaking()} />
+                      <Caption snap={snap} />
+                    </>
+                  )}
+                </div>
+
+                {!notStarted &&
+                  (micReady ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <MicButton
+                        client={client}
+                        phase={phase}
+                        recordingSince={snap.recordingSince}
+                        disabled={snap.connection !== 'open' || !canTalk}
+                      />
+                      <MicPicker
+                        ready={micReady}
+                        value={settings?.micDeviceId ?? null}
+                        onChange={(v) => void setMicDevice(v)}
+                      />
+                    </div>
+                  ) : (
+                    <MicPermission state={snap.mic} onEnable={() => void client.enableMic()} />
+                  ))}
+              </div>
+
+              <div className="flex w-full max-w-2xl flex-col items-center gap-3 pb-6">
+                {!notStarted && canTalk && (
+                  <TypeInstead
+                    disabled={snap.connection !== 'open' || phase === 'recording'}
+                    onSend={(t) => client.sendText(t)}
+                  />
+                )}
+                <TranscriptDrawer
+                  open={showTranscript}
+                  onToggle={() => setShowTranscript((v) => !v)}
+                  snap={snap}
+                />
+              </div>
+
+              {status === 'paused' && <PausedOverlay onResume={() => client.resume()} />}
+            </>
+          )}
         </main>
-
-        <aside
-          className={cn(
-            'flex shrink-0 flex-col border-l border-line bg-panel/50 transition-[width,opacity] duration-200 ease-out-soft',
-            showTranscript ? 'w-[380px] opacity-100' : 'w-0 overflow-hidden opacity-0',
-          )}
-        >
-          <div className="flex h-12 shrink-0 items-center border-b border-line px-6 text-xs font-medium uppercase tracking-wider text-faint">
-            Transcript
-          </div>
-          <TranscriptPanel turns={snap.transcript} streaming={snap.streaming} />
-        </aside>
+        {/* Phase 3: the workspace (board, editor, whiteboard) slides in here. */}
       </div>
 
       {showLatency && <LatencyOverlay metrics={snap.metrics} onClose={() => setShowLatency(false)} />}
@@ -129,29 +181,211 @@ export default function InterviewRoom() {
   );
 }
 
-function ConnectionBadge({ state }: { state: InterviewSnapshot['connection'] }) {
-  if (state === 'open')
-    return (
-      <Badge tone="success" dot>
-        Live
-      </Badge>
-    );
-  if (state === 'reconnecting')
-    return (
-      <Badge tone="warning" dot>
-        Reconnecting…
-      </Badge>
-    );
-  return <Badge dot>Connecting…</Badge>;
+// ---- top bar --------------------------------------------------------------------------------
+
+function TopBar({
+  client,
+  snap,
+  interview,
+  finished,
+  notStarted,
+}: {
+  client: InterviewClient;
+  snap: InterviewSnapshot;
+  interview: InterviewInfo;
+  finished: boolean;
+  notStarted: boolean;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const { config, status } = interview;
+  const title = config.playground
+    ? 'Practice room'
+    : `${TYPE_INFO[config.type].label}${config.tech ? ` · ${config.tech}` : ''}`;
+
+  return (
+    <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line px-5">
+      <div className="flex min-w-0 items-center gap-3">
+        <Tooltip content="Back to dashboard (the interview stays open)">
+          <Link to="/" aria-label="Back to dashboard">
+            <Button variant="ghost" size="sm" icon={<ArrowLeft size={16} />} />
+          </Link>
+        </Tooltip>
+        <span className="truncate text-sm font-medium">{title}</span>
+        {!config.playground && <Badge>{LEVEL_LABELS[config.level]}</Badge>}
+        {snap.connection !== 'open' && (
+          <Badge tone="warning" dot>
+            {snap.connection === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}
+          </Badge>
+        )}
+      </div>
+
+      {!finished && (
+        <div className="flex items-center gap-2">
+          <Timer client={client} snap={snap} />
+          {status === 'paused' ? (
+            <Button variant="ghost" size="sm" icon={<Play size={14} />} onClick={() => client.resume()}>
+              Resume
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Pause size={14} />}
+              disabled={status !== 'live'}
+              onClick={() => client.pause()}
+            >
+              Pause
+            </Button>
+          )}
+          <Dialog
+            open={confirm}
+            onOpenChange={setConfirm}
+            title="End now?"
+            description="You'll get your score next."
+            trigger={
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<Square size={12} />}
+                disabled={notStarted || status === 'wrapping'}
+              >
+                {status === 'wrapping' ? 'Wrapping up…' : 'End interview'}
+              </Button>
+            }
+            footer={
+              <>
+                <DialogClose asChild>
+                  <Button variant="ghost">Keep going</Button>
+                </DialogClose>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setConfirm(false);
+                    client.end();
+                  }}
+                >
+                  End interview
+                </Button>
+              </>
+            }
+          />
+        </div>
+      )}
+    </header>
+  );
 }
 
+/** Quiet elapsed / planned timer; amber in the last 20% (F2.6). */
+function Timer({ client, snap }: { client: InterviewClient; snap: InterviewSnapshot }) {
+  const [, force] = useState(0);
+  const running = snap.clock?.running ?? false;
+  useEffect(() => {
+    if (!running) return;
+    const t = window.setInterval(() => force((n) => n + 1), 500);
+    return () => clearInterval(t);
+  }, [running]);
+  if (!snap.clock) return null;
+  const elapsed = client.elapsedMs();
+  const planned = snap.clock.plannedMs;
+  const late = elapsed >= planned * 0.8;
+  const fmt = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  return (
+    <span
+      aria-label="Interview time"
+      className={cn(
+        'mr-2 font-mono text-[13px] tabular-nums transition-colors',
+        late ? 'text-warning' : 'text-muted',
+        !running && 'opacity-60',
+      )}
+    >
+      {fmt(elapsed)} <span className="text-faint">/ {fmt(planned)}</span>
+    </span>
+  );
+}
+
+// ---- states ---------------------------------------------------------------------------------
+
+function BeginPrompt({
+  starting,
+  micReady,
+  onBegin,
+  disabled,
+}: {
+  starting: boolean;
+  micReady: boolean;
+  onBegin: () => void;
+  disabled: boolean;
+}) {
+  if (starting) return <p className="text-sm text-muted">Starting…</p>;
+  return (
+    <div className="flex animate-fade-in flex-col items-center gap-4">
+      <p className="text-[19px] text-fg">Ready when you are.</p>
+      <p className="max-w-md text-sm text-muted">
+        The interviewer opens as soon as you begin.
+        {!micReady && ' Your browser will ask for the microphone.'}
+      </p>
+      <Button variant="primary" size="lg" onClick={onBegin} disabled={disabled}>
+        Begin interview
+      </Button>
+    </div>
+  );
+}
+
+function PausedOverlay({ onResume }: { onResume: () => void }) {
+  return (
+    <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-5 bg-bg/80 backdrop-blur-sm">
+      <Pause size={28} className="text-muted" />
+      <div className="text-center">
+        <p className="text-lg font-semibold tracking-tight">Paused</p>
+        <p className="mt-1 text-sm text-muted">The clock is stopped and the mic is off.</p>
+      </div>
+      <Button variant="primary" icon={<Play size={16} />} onClick={onResume}>
+        Resume
+      </Button>
+    </div>
+  );
+}
+
+function Complete({ interview, turns }: { interview: InterviewInfo; turns: number }) {
+  const started = interview.startedAt ? Date.parse(interview.startedAt) : null;
+  const ended = interview.endedAt ? Date.parse(interview.endedAt) : null;
+  const minutes = started && ended ? Math.max(1, Math.round((ended - started) / 60_000)) : null;
+  return (
+    <div className="flex flex-1 animate-fade-in flex-col items-center justify-center gap-6 text-center">
+      <div className="flex size-14 items-center justify-center rounded-full bg-success/15 text-success">
+        <CheckCircle2 size={28} />
+      </div>
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Interview complete</h1>
+        <p className="mt-2 text-[15px] text-muted">
+          {interview.endReason ? END_REASON_TEXT[interview.endReason] : ''}
+          {minutes ? ` ${minutes} min · ` : ' '}
+          {turns} turns.
+        </p>
+      </div>
+      <p className="max-w-md text-sm text-faint">
+        Scoring and a detailed report will appear here once evaluation is built (Phase 4).
+      </p>
+      <Link to="/">
+        <Button variant="primary">Back to dashboard</Button>
+      </Link>
+    </div>
+  );
+}
+
+// ---- conversation ---------------------------------------------------------------------------
+
 function StatusLine({ snap, ptt, onStop }: { snap: InterviewSnapshot; ptt: string; onStop: () => void }) {
-  const firstTurn = snap.transcript.length === 0;
+  const wrapping = snap.interview?.status === 'wrapping';
   const text: Record<InterviewSnapshot['phase'], React.ReactNode> = {
-    idle: (
+    idle: wrapping ? (
+      'Wrapping up…'
+    ) : (
       <>
-        {firstTurn ? 'Say hello to start' : 'Your turn'} · press{' '}
-        <Kbd combo={ptt} className="mx-1 align-middle" /> to talk
+        Your turn · press <Kbd combo={ptt} className="mx-1 align-middle" /> to talk
       </>
     ),
     recording: (
@@ -162,7 +396,9 @@ function StatusLine({ snap, ptt, onStop }: { snap: InterviewSnapshot; ptt: strin
     ),
     transcribing: 'Transcribing…',
     thinking: 'Interviewer is thinking…',
-    speaking: (
+    speaking: wrapping ? (
+      'Interviewer is wrapping up'
+    ) : (
       <span className="inline-flex items-center gap-3">
         Interviewer is speaking
         <Button variant="ghost" size="sm" icon={<VolumeX size={14} />} onClick={onStop}>
@@ -200,6 +436,37 @@ function Caption({ snap }: { snap: InterviewSnapshot }) {
   );
 }
 
+function TranscriptDrawer({
+  open,
+  onToggle,
+  snap,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  snap: InterviewSnapshot;
+}) {
+  return (
+    <div className="flex w-full flex-col items-center">
+      <button
+        onClick={onToggle}
+        aria-expanded={open}
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-faint transition-colors hover:text-muted"
+      >
+        {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        {open ? 'Hide transcript' : 'Show transcript'}
+        {!open && snap.transcript.length > 0 && (
+          <span className="text-faint">· {snap.transcript.length}</span>
+        )}
+      </button>
+      {open && (
+        <div className="mt-2 flex max-h-[30vh] w-full animate-slide-up flex-col rounded-card border border-line bg-panel/60">
+          <TranscriptPanel turns={snap.transcript} streaming={snap.streaming} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TypeInstead({
   disabled,
   onSend,
@@ -213,7 +480,7 @@ function TypeInstead({
     return (
       <button
         onClick={() => setOpen(true)}
-        className="absolute bottom-6 inline-flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-faint transition-colors hover:text-muted"
+        className="inline-flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-faint transition-colors hover:text-muted"
       >
         <Keyboard size={14} /> Type instead
       </button>
@@ -228,7 +495,7 @@ function TypeInstead({
         e.preventDefault();
         void submit();
       }}
-      className="absolute bottom-6 flex w-full max-w-xl animate-slide-up items-center gap-2 rounded-control border border-line bg-raised p-1.5 pl-4 shadow-raised focus-within:border-accent/50"
+      className="flex w-full max-w-xl animate-slide-up items-center gap-2 rounded-control border border-line bg-raised p-1.5 pl-4 shadow-raised focus-within:border-accent/50"
     >
       <input
         autoFocus

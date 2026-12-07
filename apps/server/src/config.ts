@@ -12,12 +12,15 @@ const ConfigSchema = z.object({
     .min(20, { error: 'looks too short' }),
   PORT: z.coerce.number().int().positive().default(SERVER_PORT_DEFAULT),
   DATA_DIR: z.string().default(path.join(REPO_ROOT, 'data')),
+  /** Context size (tokens) at which the interviewer's context is compacted (F2.10). */
+  COMPACT_AT_TOKENS: z.coerce.number().int().min(2000).default(30_000),
 });
 
 export type Config = {
   deepgramApiKey: string;
   port: number;
   dataDir: string;
+  compactAtTokens: number;
 };
 
 export type ConfigResult = { ok: true; config: Config } | { ok: false; message: string };
@@ -36,9 +39,14 @@ export function parseConfig(env: NodeJS.ProcessEnv): ConfigResult {
       : `Invalid config: ${result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`;
     return { ok: false, message };
   }
-  const { DEEPGRAM_API_KEY, PORT, DATA_DIR } = result.data;
+  const { DEEPGRAM_API_KEY, PORT, DATA_DIR, COMPACT_AT_TOKENS } = result.data;
   return {
     ok: true,
-    config: { deepgramApiKey: DEEPGRAM_API_KEY, port: PORT, dataDir: path.resolve(REPO_ROOT, DATA_DIR) },
+    config: {
+      deepgramApiKey: DEEPGRAM_API_KEY,
+      port: PORT,
+      dataDir: path.resolve(REPO_ROOT, DATA_DIR),
+      compactAtTokens: COMPACT_AT_TOKENS,
+    },
   };
 }

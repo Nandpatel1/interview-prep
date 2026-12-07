@@ -1,3 +1,5 @@
+import type { InterviewConfig } from './domain.js';
+
 /** Response of `GET /api/health`. */
 export interface HealthResponse {
   ok: true;
@@ -13,4 +15,20 @@ export interface SettingsPatch {
   pttKey?: string;
   micDeviceId?: string | null;
   defaultDurationMin?: number;
+}
+
+export interface CreateInterviewRequest {
+  config: Omit<InterviewConfig, 'resumeId' | 'playground'>;
+}
+
+export interface CreateResumeRequest {
+  /** Pasted resume text. PDFs are uploaded as `application/pdf` bodies instead. */
+  text: string;
+  name?: string;
+}
+
+export interface ResumePatch {
+  condensedMd?: string;
+  name?: string;
+  isActive?: boolean;
 }

@@ -1,6 +1,8 @@
 import {
   AUDIO_KIND_TTS,
   decodeAudioFrame,
+  type ClockState,
+  type InterviewInfo,
   type ClientMessage,
   type ErrorCode,
   type ServerMessage,
@@ -32,6 +34,10 @@ export interface InterviewSnapshot {
   streaming: StreamingReply | null;
   recordingSince: number | null;
   metrics: TurnMetrics[];
+  /** Null until the server has sent `session.ready`. */
+  interview: InterviewInfo | null;
+  /** Server clock, plus when we received it (performance.now) so the UI can interpolate. */
+  clock: (ClockState & { at: number }) | null;
 }
 
 export interface Notice {
@@ -73,6 +79,8 @@ export class InterviewClient {
     streaming: null,
     recordingSince: null,
     metrics: [],
+    interview: null,
+    clock: null,
   };
 
   constructor(
@@ -166,7 +174,25 @@ export class InterviewClient {
   private onMessage(msg: ServerMessage) {
     switch (msg.type) {
       case 'session.ready':
-        this.set({ transcript: msg.transcript, streaming: null });
+        this.set({
+          transcript: msg.transcript,
+          streaming: null,
+          interview: msg.interview,
+          clock: { ...msg.clock, at: performance.now() },
+        });
+        break;
+      case 'state.changed':
+        this.set({ interview: msg.interview, clock: { ...msg.clock, at: performance.now() } });
+        if (msg.interview.status === 'paused' || msg.interview.status === 'wrapping') {
+          if (this.snap.phase === 'recording') {
+            this.mic.stopRecording();
+            this.set({ phase: 'idle', recordingSince: null, partial: '' });
+          }
+        }
+        if (msg.interview.status === 'paused') this.player.stop();
+        break;
+      case 'clock':
+        this.set({ clock: { ...msg.clock, at: performance.now() } });
         break;
       case 'stt.partial':
         if (this.snap.phase === 'recording' || this.snap.phase === 'transcribing')
@@ -216,7 +242,11 @@ export class InterviewClient {
         this.pendingMetrics.set(msg.metrics.replyId, msg.metrics);
         break;
       case 'error':
-        this.notify({ tone: 'danger', title: msg.message, code: msg.code });
+        this.notify({
+          tone: msg.code === 'bad_state' ? 'warning' : 'danger',
+          title: msg.message,
+          code: msg.code,
+        });
         if (msg.code.startsWith('claude') && this.snap.phase === 'thinking') this.set({ phase: 'idle' });
         break;
     }
@@ -296,8 +326,49 @@ export class InterviewClient {
     else await this.startPtt();
   }
 
+  /** Talking is possible before the interview is over and while it isn't paused. */
+  get canTalk(): boolean {
+    const s = this.snap.interview?.status;
+    return this.snap.connection === 'open' && (s === 'live' || s === 'connecting');
+  }
+
+  /** Elapsed interview time right now (interpolated between server updates). */
+  elapsedMs(): number {
+    const c = this.snap.clock;
+    if (!c) return 0;
+    return c.elapsedMs + (c.running ? performance.now() - c.at : 0);
+  }
+
+  // ---- interview lifecycle ----------------------------------------------------------------
+
+  /** Begin: unlocks audio, opens the mic, and asks the interviewer to open. */
+  async begin() {
+    await unlockAudio();
+    this.send({ type: 'interview.start' });
+    this.set({ phase: 'thinking' });
+    // Ask for the mic while the interviewer opens; never hold the opening up on the prompt.
+    if (!this.mic.isOpen) void this.enableMic();
+  }
+
+  pause() {
+    if (this.snap.phase === 'recording') this.cancelPtt();
+    this.player.stop();
+    this.send({ type: 'interview.pause' });
+  }
+
+  resume() {
+    void unlockAudio();
+    this.send({ type: 'interview.resume' });
+  }
+
+  end() {
+    if (this.snap.phase === 'recording') this.cancelPtt();
+    this.player.stop();
+    this.send({ type: 'interview.end' });
+  }
+
   async startPtt() {
-    if (this.snap.connection !== 'open') return;
+    if (!this.canTalk) return;
     if (!this.mic.isOpen && !(await this.enableMic())) return;
     await unlockAudio();
     this.player.stop(); // barge-in: silence the interviewer immediately
@@ -336,7 +407,7 @@ export class InterviewClient {
 
   async sendText(text: string) {
     const t = text.trim();
-    if (!t || this.snap.connection !== 'open') return false;
+    if (!t || !this.canTalk) return false;
     await unlockAudio();
     this.player.stop();
     this.stopPressedAt = performance.now();

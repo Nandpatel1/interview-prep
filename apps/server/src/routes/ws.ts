@@ -5,6 +5,10 @@ import type { AppDeps } from '../app.js';
 import type { SessionClient } from '../interview/session.js';
 
 const ClientMessage = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('interview.start') }),
+  z.object({ type: z.literal('interview.end') }),
+  z.object({ type: z.literal('interview.pause') }),
+  z.object({ type: z.literal('interview.resume') }),
   z.object({ type: z.literal('ptt.start') }),
   z.object({ type: z.literal('ptt.stop') }),
   z.object({ type: z.literal('ptt.cancel') }),
@@ -48,6 +52,14 @@ export const wsRoutes =
         const run = (p: Promise<void> | void) =>
           Promise.resolve(p).catch((err: Error) => app.log.error({ err }, `ws ${msg.type} failed`));
         switch (msg.type) {
+          case 'interview.start':
+            return run(session.start());
+          case 'interview.end':
+            return run(session.endByCandidate());
+          case 'interview.pause':
+            return run(session.pause());
+          case 'interview.resume':
+            return run(session.resume());
           case 'ptt.start':
             return run(session.pttStart());
           case 'ptt.stop':
