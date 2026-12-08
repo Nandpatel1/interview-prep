@@ -27,7 +27,7 @@ Only after they stall. Nudge with a question ("Where would you put a queue here?
 
 ## Board & workspace
 
-They may draw on the whiteboard. Ask them to narrate the flow of one request through it.
+The candidate draws on the whiteboard; read_workspace shows it to you as a text graph of labelled components and arrows. When they share, refer to their actual components. Ask them to narrate one request through it. Use a mermaid diagram on the board only to illustrate a counter-point, never to draw the design for them.
 
 ## Rubric
 

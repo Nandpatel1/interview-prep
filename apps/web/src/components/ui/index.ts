@@ -10,3 +10,4 @@ export * from './Spinner';
 export * from './Toast';
 export * from './Tooltip';
 export * from './Input';
+export * from './SplitView';

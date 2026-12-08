@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { decodeAudioFrame, type InterviewConfig, type ServerMessage } from '@ip/shared';
 import { configure } from '../db/index.js';
@@ -10,6 +13,7 @@ import type { TtsEvents } from '../voice/tts.js';
 import type { SttStartOptions } from '../voice/stt.js';
 import type { InterviewToolHandlers } from './tools.js';
 import { InterviewSession } from './session.js';
+import { InterviewWorkspace } from '../workspace/service.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const USAGE: TurnUsage = { model: 'm', input: 4, cacheRead: 1000, cacheWrite: 50, output: 30 };
@@ -24,7 +28,14 @@ interface FakeConversation {
 }
 
 function setup(
-  opts: { sttText?: string; config?: Partial<InterviewConfig>; oneShot?: OneShot; compactAt?: number } = {},
+  opts: {
+    sttText?: string;
+    config?: Partial<InterviewConfig>;
+    oneShot?: OneShot;
+    compactAt?: number;
+    /** Data dir for a real workspace (Phase 3 tests). */
+    dataDir?: string;
+  } = {},
 ) {
   const db = new Database(':memory:');
   configure(db);
@@ -49,6 +60,7 @@ function setup(
     now: () => now,
     oneShot: opts.oneShot,
     compactAtTokens: opts.compactAt,
+    workspace: opts.dataDir ? new InterviewWorkspace(opts.dataDir, 'iv1', repos) : undefined,
     stt: {
       start(o) {
         sttOpts = o;
@@ -371,5 +383,61 @@ describe('InterviewSession', () => {
     expect(first).toContain('Interviewer: Design a parking lot. What are the requirements?');
     expect(first).toMatch(/\] Cars, bikes and trucks\.$/);
     expect(s.convs[0]!.sent).not.toContain(expect.stringContaining('Cars'));
+  });
+});
+
+describe('board & workspace (Phase 3)', () => {
+  let dir: string;
+  beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ip-ws-'))));
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('show_on_board saves the item, pushes it, and restores it on reconnect', async () => {
+    const s = setup();
+    await s.begin();
+    const out = s
+      .claude()
+      .tools.showOnBoard({ kind: 'code', title: 'LRU', content: 'class LRU {}', language: 'java' });
+    expect(out).toBe('Shown on the board.');
+    const pushed = s.sent.find((m) => m.type === 'board.item');
+    expect(pushed).toMatchObject({ item: { kind: 'code', title: 'LRU', language: 'java' } });
+    const ready: ServerMessage[] = [];
+    s.session.attach({ send: (m) => ready.push(m), sendBinary() {} });
+    expect(ready[0]).toMatchObject({ type: 'session.ready', board: [{ title: 'LRU' }] });
+  });
+
+  it('share: now when idle, with the next answer while recording; reads are logged', async () => {
+    const s = setup({ dataDir: dir });
+    await s.begin();
+    s.session.share();
+    expect(s.sent.at(-2)).toEqual({ type: 'workspace.shared', when: 'now' });
+    await tick();
+    expect(s.claude().sent.at(-1)).toMatch(/\(candidate shared their workspace\)$/);
+    s.reply('Let me look.');
+
+    s.session.pttStart();
+    s.session.share();
+    expect(s.sent.at(-1)).toEqual({ type: 'workspace.shared', when: 'next_turn' });
+    await s.session.pttStop();
+    expect(s.claude().sent.at(-1)).toMatch(/I would use Redis\.\n\(candidate shared their workspace\)/);
+
+    fs.mkdirSync(path.join(dir, 'workspaces', 'iv1'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'workspaces', 'iv1', 'Main.java'), 'class Main {}');
+    expect(s.claude().tools.readWorkspace()).toContain('=== Main.java (new) ===');
+    const log = s.repos.turns.log('iv1').map((t) => t.text);
+    expect(log.some((t) => /^\(read_workspace: 1 full, 0 diffs, 0 unchanged · ~\d+ tokens\)$/.test(t))).toBe(
+      true,
+    );
+  });
+
+  it('seed_workspace creates files once and announces them', async () => {
+    const s = setup({ dataDir: dir });
+    await s.begin();
+    const files = [{ path: 'PROBLEM.md', content: '# Parking lot' }];
+    expect(s.claude().tools.seedWorkspace(files)).toBe('Created: PROBLEM.md.');
+    expect(s.sent.at(-1)).toEqual({ type: 'workspace.seeded', paths: ['PROBLEM.md'] });
+    expect(s.claude().tools.seedWorkspace(files)).toMatch(/No files created\. Skipped .*PROBLEM\.md/);
+    expect(s.claude().tools.seedWorkspace([{ path: '../x', content: '' }])).toMatch(/^Not seeded:/);
+    // Seeded content counts as seen: nothing to send back.
+    expect(s.claude().tools.readWorkspace()).toContain('Unchanged since you last looked: PROBLEM.md');
   });
 });

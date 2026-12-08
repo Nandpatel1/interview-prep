@@ -182,13 +182,15 @@ Three layers, from always-present to rarely-loaded:
 
 | Tool | Input | Effect | Returns |
 |---|---|---|---|
-| `show_on_board` | `kind`, `title`, `content`, `language?` | Adds an item to the board, saved in `board_items` | `"shown"` |
-| `read_workspace` | `paths?` | Reads candidate files and diffs them against the last snapshot | Tree + new files + diffs (size-capped) |
-| `seed_workspace` | `files[{path, content}]` | Puts starter files in the candidate workspace (machine coding) | `"seeded"` |
+| `show_on_board` | `kind`, `title`, `content`, `language?` | Adds an item to the board, saved in `board_items` | `"Shown on the board."` |
+| `read_workspace` | `paths?` | Reads candidate files + the whiteboard (as a text graph) and diffs them against the last snapshot | Tree + new files + diffs + "unchanged" list (capped at ~6k tokens; the rest listed by path) |
+| `seed_workspace` | `files[{path, content}]` | Puts starter files in the candidate workspace; never overwrites; counted as seen | `"Created: …"` / `"Skipped (already exist): …"` |
 | `recall_memory` | `query` | FTS5 search over digests + transcript chunks | ≤ 3 snippets, ≤ 300 tokens |
 | `end_interview` | `reason` | Moves the interview to wrap-up, after the closing line is spoken | `"ending"` |
 
 The SDK must be configured so these tools run **without permission prompts**, for example with `allowedTools` listing exactly these.
+
+Tools are scoped per interview type (`toolsFor(type)`): behavioral gets only `show_on_board` and `end_interview`, so the workspace schemas cost it nothing.
 
 ---
 
@@ -212,7 +214,9 @@ setup ─► connecting ─► live ─► wrapping ─► evaluating ─► rep
 
 Client → server: `ptt.start`, binary audio frames, `ptt.stop`, `ptt.cancel`, `text.answer`, `workspace.share`, `interview.end`, `interview.pause`, `interview.resume`, `tts.stop`.
 
-Server → client: `stt.partial`, `stt.final`, `interviewer.delta` (text), `tts.audio` (binary + seq), `tts.done`, `board.item`, `workspace.seeded`, `clock.tick`, `state.changed`, `error`.
+Server → client: `stt.partial`, `stt.final`, `interviewer.delta` (text), `tts.audio` (binary + seq), `tts.done`, `board.item`, `workspace.seeded` (`paths`), `workspace.shared` (`when: now | next_turn`), `clock.tick`, `state.changed`, `error`. `session.ready` carries the saved board items.
+
+Workspace files themselves go over REST (`/api/interviews/:id/workspace/…`: tree, file read/write, dir, move, delete, whiteboard), not the socket. Writes return 409 `read_only` once the interview is over.
 
 Every message has `type` and `interviewId`. Binary audio frames carry a small header (direction, seq).
 
@@ -248,6 +252,14 @@ Every message has `type` and `interviewId`. Binary audio frames carry a small he
 | 2026-12-07 | `title` passed to every SDK query | Skips the CLI's automatic session-title Haiku call (~1.2k tokens per session). |
 | 2026-12-07 | Known, not removable: the CLI attaches an environment block (cwd/OS) and the logged-in account's email as user context | Found in the session JSONL; gated by internal flags only. Goes only to Anthropic under the same account. The persona says to use a name only if the candidate gives it. Counted in the measured 2.9k-token prefix. |
 | 2026-12-07 | Compaction threshold via `COMPACT_AT_TOKENS` env (default 30k) | "Configurable" without a settings UI yet; Settings (F7.2) can surface it later. |
+| 2026-12-08 | Workspace layout prefs live in the browser (localStorage): pane size global, collapsed + tab per interview. Types the F3.1 table leaves out: tech and mixed → single editor, resume → collapsed like behavioral. ⌘\ toggles the workspace | UI-only state, nothing for the server to know. Resume rounds are talk-first. |
+| 2026-12-08 | Monaco is bundled locally (`loader.config({monaco})`, ESM worker) with suggestions/IntelliSense off; Shiki uses the JavaScript regex engine (no WASM) with grammars loaded on demand; Excalidraw fonts are served from `/excalidraw-assets/` (image tool off); Mermaid `securityLevel: 'strict'`. Heavy libs are lazy chunks and pre-bundled in dev (`optimizeDeps.include`) | Nothing loads from a CDN (works offline, no third-party requests). An interview is not an IDE: autocomplete would do the candidate's work. Pre-bundling stops Vite from reloading the page mid-interview when a lazy lib is first opened. |
+| 2026-12-08 | Share (⌘↵) saves everything, then sends a system note `(candidate shared their workspace)` straight away when the interviewer is idle; while recording or mid-reply it is queued and sent with the next answer | The candidate shouldn't have to speak to share; nothing interrupts a reply in progress. |
+| 2026-12-08 | Workspace diffs: `structuredPatch`, context 2, hunks only; a diff at least as long as the file is sent as the whole file. Snapshots follow renames (`move`), so a renamed file is a diff, not a resend. Each read is stored as a system turn `(read_workspace: N full, N diffs, N unchanged · ~T tokens)` | Measured: first read of 3 Java files ~219 tokens, second read (one file changed) ~176, whiteboard ~65. The log line is the F3.5 token audit and is visible in the transcript. |
+| 2026-12-08 | Whiteboard → text graph: text bound to a shape, inside the smallest shape, or a note; arrows use bindings or the nearest shape within 40 px; loose lines are dropped but their labels kept as notes; freehand strokes counted, not described | Claude never sees raw JSON or an image (tokens), and nothing the candidate wrote is lost. |
+| 2026-12-08 | `seed_workspace` never overwrites; seeded files are marked `seeded` in `workspace_snapshots` (migration 004) and count as seen | Seeds are what the interviewer wrote, so sending them back would waste tokens; the marker drives the "from the interviewer" sparkle. |
+| 2026-12-08 | The language picker renames the file's extension; behavioral has no workspace tools; resume rounds default to a collapsed whiteboard | The extension is the single source of truth for language (diffs, highlighting, the interviewer's view). |
+| 2026-12-08 | Tool descriptions say *what*, the persona's Tools lines say *when*; no repetition between them | Adding the 3 workspace tools took the first request to ~4.08k tokens; trimming duplication brought it to **3.85k** (≤ 4k target). |
 | 2026-12-07 | Interview ids `test` / `test-*` auto-create a playground interview | Lets Phase 1 (and smoke tests) run without the Phase 2 setup screen. |
 | 2026-12-07 | Opus 5.5 always emits a short thinking block before replying (adaptive thinking); `thinking: {type:'disabled'}` / `setMaxThinkingTokens(0)` did not stop it after turn 1 | F0.4. Thinking is ~100–200 tokens and the main TTFT cost (median first text 1.5–2.5 s across runs). Model/effort stay as the user chose; F1.8 tunes latency (e.g. speak while streaming, Sonnet/low effort as settings options). |
 
@@ -255,7 +267,7 @@ Every message has `type` and `interviewId`. Binary audio frames carry a small he
 
 | Metric | Target | Measured |
 |---|---|---|
-| System prompt + tool tokens | ≤ 4k | **2.9k** with the real persona + playbook + `end_interview` + CLI attachments (Phase 2, first request: 2,916 cache-write + 2 input). Earlier spike: **~1.6k** incl. turn-1 message and ~800 tokens of fixed CLI attachments (F0.4, 1.4k-char persona + 1 tool) |
+| System prompt + tool tokens | ≤ 4k | **3.85k** with the Phase 3 tools (LLD: 4 tools; first request 3,852 cache-write + 2 input). Phase 2: **2.9k** with the real persona + playbook + `end_interview` + CLI attachments (Phase 2, first request: 2,916 cache-write + 2 input). Earlier spike: **~1.6k** incl. turn-1 message and ~800 tokens of fixed CLI attachments (F0.4, 1.4k-char persona + 1 tool) |
 | Cache-read share of input, turns 2+ | ≥ 90% | **90.3%** over 9 turns (Opus 5.5 medium); context grows ~200 tokens/turn; **94%** on the first turn after `resume` in a new process |
 | Claude time to first text (turns 2+) | — | **median 1.5–2.5 s** (Opus 5.5 medium; varies run to run; 0.9–3.5 s range, tool-call turns 5–6 s). Opus low: 2.8 s · Sonnet 5.5 medium: 2.0 s (5-turn samples, noisy) |
 | Stop-talking → first interviewer audio | ≤ 2.5 s | **~2.4–2.9 s median, spikes to ~4 s** (Phase 1 smoke tests, Opus 5.5 medium). Server stages: STT final 330–370 ms · **Claude first text 1.0–3.2 s (median ~1.5 s; this is the dominant cost)** · first chunk 1–350 ms after the first-clause cut (was 250–650 ms) · Aura-2 first audio 350–390 ms · + ~60–100 ms browser jitter buffer/output. |

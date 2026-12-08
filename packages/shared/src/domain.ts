@@ -91,3 +91,34 @@ export interface Resume {
   /** Length of the original text, for display only (the raw text never goes to the browser list). */
   rawChars: number;
 }
+
+/** What the interviewer can put on the board (F3.2). */
+export const BOARD_KINDS = ['code', 'text', 'mermaid', 'table'] as const;
+export type BoardKind = (typeof BOARD_KINDS)[number];
+
+export interface BoardItem {
+  id: string;
+  kind: BoardKind;
+  title: string;
+  content: string;
+  language?: string;
+  createdAt: string;
+}
+
+/** Candidate workspace limits (F3.4). */
+export const WORKSPACE_MAX_FILES = 200;
+export const WORKSPACE_MAX_FILE_BYTES = 200 * 1024;
+
+export interface WorkspaceFile {
+  path: string;
+  size: number;
+  /** Created by the interviewer with seed_workspace (F3.6). */
+  seeded: boolean;
+}
+
+/** The candidate's files (paths use "/"). The whiteboard is separate and not listed here. */
+export interface WorkspaceTree {
+  files: WorkspaceFile[];
+  dirs: string[];
+  readOnly: boolean;
+}

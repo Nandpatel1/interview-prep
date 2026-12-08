@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { INTERVIEW_TYPES, LEVELS, type InterviewConfig } from '@ip/shared';
 import { buildSystemPrompt, estimateTokens, playbookFor } from './prompt.js';
-import { TOOL_GUIDE } from './tools.js';
+import { toolGuide } from './tools.js';
+
+const TOOL_GUIDE = toolGuide('lld');
 import { canTransition, assertTransition } from './state.js';
 import { InterviewClock } from './clock.js';
 
@@ -51,7 +53,7 @@ describe('buildSystemPrompt (F2.5)', () => {
     for (const type of INTERVIEW_TYPES)
       for (const level of LEVELS) {
         const tokens = estimateTokens(
-          buildSystemPrompt({ config: { ...config, type, level }, toolGuide: TOOL_GUIDE }),
+          buildSystemPrompt({ config: { ...config, type, level }, toolGuide: toolGuide(type) }),
         );
         expect(tokens, `${type}/${level}`).toBeLessThan(3000);
         expect(estimateTokens(playbookFor(type, level)), `${type} playbook`).toBeLessThan(800);

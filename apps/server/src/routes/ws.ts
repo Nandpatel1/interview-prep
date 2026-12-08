@@ -14,6 +14,7 @@ const ClientMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ptt.cancel') }),
   z.object({ type: z.literal('tts.stop') }),
   z.object({ type: z.literal('text.answer'), text: z.string().min(1).max(8000) }),
+  z.object({ type: z.literal('workspace.share') }),
 ]);
 
 /** Interview socket (architecture §8): `/ws?interviewId=<id>`. */
@@ -70,6 +71,8 @@ export const wsRoutes =
             return run(session.stopSpeaking());
           case 'text.answer':
             return run(session.textAnswer(msg.text));
+          case 'workspace.share':
+            return run(session.share());
         }
       });
       socket.on('close', () => {

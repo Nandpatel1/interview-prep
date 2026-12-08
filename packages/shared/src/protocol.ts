@@ -7,7 +7,7 @@
  *   server → client: TTS audio with a 9-byte header (see encodeAudioFrame), PCM @ 24 kHz.
  */
 
-import type { ClockState, InterviewInfo } from './domain.js';
+import type { BoardItem, ClockState, InterviewInfo } from './domain.js';
 
 export const MIC_SAMPLE_RATE = 16_000;
 export const TTS_SAMPLE_RATE = 24_000;
@@ -25,6 +25,8 @@ export type ClientMessage =
   | { type: 'ptt.stop' }
   | { type: 'ptt.cancel' }
   | { type: 'text.answer'; text: string }
+  /** Share button / ⌘↵: let the interviewer look at the workspace (F3.5). */
+  | { type: 'workspace.share' }
   | { type: 'tts.stop' };
 
 /** Per-turn latency breakdown in ms (F1.8). `null` = stage didn't happen (e.g. typed answer). */
@@ -54,11 +56,19 @@ export type ServerMessage =
       interview: InterviewInfo;
       clock: ClockState;
       transcript: TranscriptTurn[];
+      /** Everything on the interviewer's board so far, oldest first. */
+      board: BoardItem[];
     }
   /** Interview status changed (architecture §7). */
   | { type: 'state.changed'; interview: InterviewInfo; clock: ClockState }
   /** Clock correction (sent on start/pause/resume and with every turn). */
   | { type: 'clock'; clock: ClockState }
+  /** The interviewer put something on the board (F3.2). */
+  | { type: 'board.item'; item: BoardItem }
+  /** The interviewer created starter files (F3.6). */
+  | { type: 'workspace.seeded'; paths: string[] }
+  /** Share acknowledged: sent to the interviewer now, or with the candidate's next answer. */
+  | { type: 'workspace.shared'; when: 'now' | 'next_turn' }
   | { type: 'stt.partial'; text: string }
   | { type: 'stt.final'; turn: TranscriptTurn }
   | { type: 'stt.empty' }

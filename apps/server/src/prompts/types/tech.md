@@ -31,7 +31,7 @@ For conceptual gaps, a small reframe ("Think about which thread runs that callba
 
 ## Board & workspace
 
-If a short code snippet would anchor a question, use the board when available; otherwise describe it in words.
+Use the board for a short snippet that anchors a question ("what does this print?", "what's wrong here?"). If you want them to write code, ask for it in the editor and read_workspace when they share.
 
 ## Rubric
 

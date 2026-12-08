@@ -13,7 +13,17 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { InterviewInfo } from '@ip/shared';
-import { Badge, Button, Dialog, DialogClose, EmptyState, Kbd, Spinner, Tooltip } from '@/components/ui';
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogClose,
+  EmptyState,
+  Kbd,
+  Spinner,
+  SplitView,
+  Tooltip,
+} from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { matchesShortcut } from '@/lib/shortcut';
 import { useInterview } from '@/features/interview/useInterview';
@@ -25,6 +35,8 @@ import { TranscriptPanel } from '@/features/interview/components/TranscriptPanel
 import { LatencyOverlay } from '@/features/interview/components/LatencyOverlay';
 import { MicPermission, MicPicker } from '@/features/interview/components/MicSetup';
 import { LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
+import { DEFAULT_WORKSPACE_SIZE, useWorkspaceLayout } from '@/features/workspace/layout';
+import { WorkspacePane } from '@/features/workspace/WorkspacePane';
 
 const TRANSCRIPT_KEY = 'ip.transcriptOpen';
 
@@ -110,73 +122,124 @@ export default function InterviewRoom() {
     <div className="flex h-full flex-col">
       <TopBar client={client} snap={snap} interview={iv} finished={finished} notStarted={notStarted} />
 
-      <div className="flex min-h-0 flex-1">
-        <main className="relative flex min-w-0 flex-1 flex-col items-center px-8">
-          {finished ? (
-            <Complete interview={iv} turns={snap.transcript.length} />
-          ) : (
-            <>
-              <div className="flex w-full flex-1 flex-col items-center justify-center gap-8 pt-6">
-                <Orb client={client} phase={phase} />
+      {finished ? (
+        // The workspace stays viewable (read-only) next to the summary.
+        <RoomLayout interview={iv} snap={snap} client={client} readOnly>
+          <Complete interview={iv} turns={snap.transcript.length} />
+        </RoomLayout>
+      ) : (
+        <RoomLayout interview={iv} snap={snap} client={client} canShare={!notStarted && canTalk}>
+          <>
+            <div className="flex w-full flex-1 flex-col items-center justify-center gap-8 pt-6">
+              <Orb client={client} phase={phase} />
 
-                <div className="flex min-h-28 w-full max-w-2xl flex-col items-center justify-start gap-3 text-center">
-                  {notStarted ? (
-                    <BeginPrompt
-                      starting={autostart && status === 'setup'}
-                      micReady={micReady}
-                      onBegin={() => void client.begin()}
-                      disabled={snap.connection !== 'open'}
-                    />
-                  ) : (
-                    <>
-                      <StatusLine snap={snap} ptt={ptt} onStop={() => client.stopSpeaking()} />
-                      <Caption snap={snap} />
-                    </>
-                  )}
-                </div>
-
-                {!notStarted &&
-                  (micReady ? (
-                    <div className="flex flex-col items-center gap-2">
-                      <MicButton
-                        client={client}
-                        phase={phase}
-                        recordingSince={snap.recordingSince}
-                        disabled={snap.connection !== 'open' || !canTalk}
-                      />
-                      <MicPicker
-                        ready={micReady}
-                        value={settings?.micDeviceId ?? null}
-                        onChange={(v) => void setMicDevice(v)}
-                      />
-                    </div>
-                  ) : (
-                    <MicPermission state={snap.mic} onEnable={() => void client.enableMic()} />
-                  ))}
-              </div>
-
-              <div className="flex w-full max-w-2xl flex-col items-center gap-3 pb-6">
-                {!notStarted && canTalk && (
-                  <TypeInstead
-                    disabled={snap.connection !== 'open' || phase === 'recording'}
-                    onSend={(t) => client.sendText(t)}
+              <div className="flex min-h-28 w-full max-w-2xl flex-col items-center justify-start gap-3 text-center">
+                {notStarted ? (
+                  <BeginPrompt
+                    starting={autostart && status === 'setup'}
+                    micReady={micReady}
+                    onBegin={() => void client.begin()}
+                    disabled={snap.connection !== 'open'}
                   />
+                ) : (
+                  <>
+                    <StatusLine snap={snap} ptt={ptt} onStop={() => client.stopSpeaking()} />
+                    <Caption snap={snap} />
+                  </>
                 )}
-                <TranscriptDrawer
-                  open={showTranscript}
-                  onToggle={() => setShowTranscript((v) => !v)}
-                  snap={snap}
-                />
               </div>
 
-              {status === 'paused' && <PausedOverlay onResume={() => client.resume()} />}
-            </>
-          )}
-        </main>
-        {/* Phase 3: the workspace (board, editor, whiteboard) slides in here. */}
-      </div>
+              {!notStarted &&
+                (micReady ? (
+                  <div className="flex flex-col items-center gap-2">
+                    <MicButton
+                      client={client}
+                      phase={phase}
+                      recordingSince={snap.recordingSince}
+                      disabled={snap.connection !== 'open' || !canTalk}
+                    />
+                    <MicPicker
+                      ready={micReady}
+                      value={settings?.micDeviceId ?? null}
+                      onChange={(v) => void setMicDevice(v)}
+                    />
+                  </div>
+                ) : (
+                  <MicPermission state={snap.mic} onEnable={() => void client.enableMic()} />
+                ))}
+            </div>
+
+            <div className="flex w-full max-w-2xl flex-col items-center gap-3 pb-6">
+              {!notStarted && canTalk && (
+                <TypeInstead
+                  disabled={snap.connection !== 'open' || phase === 'recording'}
+                  onSend={(t) => client.sendText(t)}
+                />
+              )}
+              <TranscriptDrawer
+                open={showTranscript}
+                onToggle={() => setShowTranscript((v) => !v)}
+                snap={snap}
+              />
+            </div>
+          </>
+        </RoomLayout>
+      )}
 
       {showLatency && <LatencyOverlay metrics={snap.metrics} onClose={() => setShowLatency(false)} />}
+    </div>
+  );
+}
+
+// ---- layout ---------------------------------------------------------------------------------
+
+/** Conversation on the left, Board / Your workspace on the right (F3.1). */
+function RoomLayout({
+  interview,
+  snap,
+  client,
+  canShare = false,
+  readOnly = false,
+  children,
+}: {
+  interview: InterviewInfo;
+  snap: InterviewSnapshot;
+  client: InterviewClient;
+  canShare?: boolean;
+  readOnly?: boolean;
+  children: React.ReactNode;
+}) {
+  const ws = useWorkspaceLayout(interview.id, interview.config);
+  return (
+    <div className="relative flex min-h-0 flex-1">
+      <SplitView
+        size={ws.size}
+        onSize={ws.setSize}
+        defaultSize={DEFAULT_WORKSPACE_SIZE}
+        collapsed={ws.collapsed}
+        label="Resize conversation and workspace"
+        left={
+          <main className="@container relative flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8">
+            {children}
+          </main>
+        }
+        right={
+          <WorkspacePane
+            interviewId={interview.id}
+            config={interview.config}
+            board={snap.board}
+            seeded={snap.seeded}
+            mode={ws.mode}
+            tab={ws.tab}
+            collapsed={ws.collapsed}
+            onChange={ws.update}
+            readOnly={readOnly}
+            canShare={canShare && snap.connection === 'open'}
+            onShare={() => client.share()}
+          />
+        }
+      />
+      {interview.status === 'paused' && <PausedOverlay onResume={() => client.resume()} />}
     </div>
   );
 }

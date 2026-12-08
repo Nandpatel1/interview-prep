@@ -14,6 +14,7 @@ export function Select({
   options,
   placeholder = 'Select…',
   ariaLabel,
+  size = 'md',
   className,
 }: {
   value?: string;
@@ -21,6 +22,8 @@ export function Select({
   options: SelectOption[];
   placeholder?: string;
   ariaLabel: string;
+  /** sm: a quiet, compact trigger for toolbars. */
+  size?: 'md' | 'sm';
   className?: string;
 }) {
   return (
@@ -28,14 +31,16 @@ export function Select({
       <S.Trigger
         aria-label={ariaLabel}
         className={cn(
-          'inline-flex h-10 min-w-48 cursor-pointer items-center justify-between gap-3 rounded-control border border-line bg-raised px-3.5 text-sm text-fg',
-          'transition-colors hover:border-line-strong data-[placeholder]:text-muted',
+          'inline-flex cursor-pointer items-center justify-between transition-colors data-[placeholder]:text-muted',
+          size === 'md'
+            ? 'h-10 min-w-48 gap-3 rounded-control border border-line bg-raised px-3.5 text-sm text-fg hover:border-line-strong'
+            : 'h-7 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-hover hover:text-fg',
           className,
         )}
       >
         <S.Value placeholder={placeholder} />
         <S.Icon>
-          <ChevronDown size={16} className="text-muted" />
+          <ChevronDown size={size === 'md' ? 16 : 13} className="text-muted" />
         </S.Icon>
       </S.Trigger>
       <S.Portal>

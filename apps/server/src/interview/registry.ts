@@ -8,7 +8,8 @@ import { DeepgramStt } from '../voice/stt.js';
 import { DeepgramTts } from '../voice/tts.js';
 import { InterviewSession } from './session.js';
 import { buildSystemPrompt, usesResume } from './prompt.js';
-import { interviewTools, TOOL_GUIDE, TOOL_SERVER } from './tools.js';
+import { interviewTools, toolGuide, TOOL_SERVER } from './tools.js';
+import { InterviewWorkspace } from '../workspace/service.js';
 
 /** Sessions stay alive this long after the browser disconnects (reloads, network blips). */
 const IDLE_DISPOSE_MS = 10 * 60_000;
@@ -51,7 +52,7 @@ export class SessionRegistry {
         ? this.repos.resumes.get(config.resumeId)?.condensedMd
         : undefined;
     // Built once per interview and never changed: the prompt cache depends on it (F2.5).
-    const systemPrompt = buildSystemPrompt({ config, toolGuide: TOOL_GUIDE, resumeMd });
+    const systemPrompt = buildSystemPrompt({ config, toolGuide: toolGuide(config.type), resumeMd });
     const apiKey = this.config.deepgramApiKey;
 
     const session = new InterviewSession({
@@ -59,12 +60,13 @@ export class SessionRegistry {
       repos: this.repos,
       stt: this.stt,
       oneShot: this.oneShot,
+      workspace: new InterviewWorkspace(this.config.dataDir, interviewId, this.repos),
       compactAtTokens: this.config.compactAtTokens,
       keyterms: config.tech ? config.tech.split(/[\s,/]+/).filter((w) => w.length > 1) : [],
       log: (m) => console.log(`  · [${interviewId}] ${m}`),
       createTts: (events) => new DeepgramTts(apiKey, settings.voice, events),
       createConversation: (events, { resume, tools }) => {
-        const t = interviewTools(tools);
+        const t = interviewTools(config.type, tools);
         return new ClaudeConversation(
           {
             systemPrompt,

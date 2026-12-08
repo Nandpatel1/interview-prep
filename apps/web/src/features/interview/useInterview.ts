@@ -15,6 +15,8 @@ const EMPTY: InterviewSnapshot = {
   metrics: [],
   interview: null,
   clock: null,
+  board: [],
+  seeded: null,
 };
 const noop = () => () => {};
 

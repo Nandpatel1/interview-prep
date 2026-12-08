@@ -8,6 +8,7 @@ import { settingsRoutes } from './routes/settings.js';
 import { interviewRoutes } from './routes/interviews.js';
 import { resumeRoutes } from './routes/resumes.js';
 import { voiceRoutes } from './routes/voice.js';
+import { workspaceRoutes } from './routes/workspace.js';
 import type { SessionRegistry } from './interview/registry.js';
 import type { OneShot } from './claude/oneshot.js';
 
@@ -31,6 +32,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
   await app.register(interviewRoutes(deps), { prefix: '/api' });
   await app.register(resumeRoutes(deps), { prefix: '/api' });
   await app.register(voiceRoutes(deps), { prefix: '/api' });
+  await app.register(workspaceRoutes(deps), { prefix: '/api' });
   app.addHook('onClose', async () => deps.sessions?.disposeAll());
   await app.register(wsRoutes(deps));
   return app;

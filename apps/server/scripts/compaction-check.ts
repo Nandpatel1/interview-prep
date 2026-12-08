@@ -15,7 +15,7 @@ import { ClaudeConversation } from '../src/claude/conversation.js';
 import { runOneShot } from '../src/claude/oneshot.js';
 import { InterviewSession } from '../src/interview/session.js';
 import { buildSystemPrompt } from '../src/interview/prompt.js';
-import { interviewTools, TOOL_GUIDE, TOOL_SERVER } from '../src/interview/tools.js';
+import { interviewTools, toolGuide, TOOL_SERVER } from '../src/interview/tools.js';
 
 const db = new Database(':memory:');
 configure(db);
@@ -23,7 +23,7 @@ migrate(db);
 const repos = makeRepos(db);
 const config: InterviewConfig = { type: 'lld', level: 'mid', durationMin: 30 };
 repos.interviews.create(config, 'check');
-const systemPrompt = buildSystemPrompt({ config, toolGuide: TOOL_GUIDE });
+const systemPrompt = buildSystemPrompt({ config, toolGuide: toolGuide(config.type) });
 
 let onIdle: (() => void) | null = null;
 const replies: string[] = [];
@@ -51,7 +51,7 @@ const session = new InterviewSession({
     };
   },
   createConversation: (events, { resume, tools }) => {
-    const t = interviewTools(tools);
+    const t = interviewTools(config.type, tools);
     return new ClaudeConversation(
       {
         systemPrompt,

@@ -3,6 +3,7 @@ import {
   decodeAudioFrame,
   type ClockState,
   type InterviewInfo,
+  type BoardItem,
   type ClientMessage,
   type ErrorCode,
   type ServerMessage,
@@ -38,6 +39,10 @@ export interface InterviewSnapshot {
   interview: InterviewInfo | null;
   /** Server clock, plus when we received it (performance.now) so the UI can interpolate. */
   clock: (ClockState & { at: number }) | null;
+  /** The interviewer's board, oldest first. */
+  board: BoardItem[];
+  /** Last batch of starter files from the interviewer (`seq` changes with every batch). */
+  seeded: { paths: string[]; seq: number } | null;
 }
 
 export interface Notice {
@@ -81,6 +86,8 @@ export class InterviewClient {
     metrics: [],
     interview: null,
     clock: null,
+    board: [],
+    seeded: null,
   };
 
   constructor(
@@ -179,7 +186,32 @@ export class InterviewClient {
           streaming: null,
           interview: msg.interview,
           clock: { ...msg.clock, at: performance.now() },
+          board: msg.board,
         });
+        break;
+      case 'board.item':
+        this.set({ board: [...this.snap.board, msg.item] });
+        break;
+      case 'workspace.seeded': {
+        const n = msg.paths.length;
+        this.set({ seeded: { paths: msg.paths, seq: (this.snap.seeded?.seq ?? 0) + 1 } });
+        this.notify({
+          tone: 'info',
+          title: `The interviewer added ${n} file${n === 1 ? '' : 's'}`,
+          description: msg.paths.slice(0, 4).join(', ') + (n > 4 ? ` and ${n - 4} more` : ''),
+        });
+        break;
+      }
+      case 'workspace.shared':
+        this.notify(
+          msg.when === 'now'
+            ? { tone: 'info', title: 'Shared with the interviewer' }
+            : {
+                tone: 'info',
+                title: 'Shared',
+                description: 'The interviewer will look with your next answer.',
+              },
+        );
         break;
       case 'state.changed':
         this.set({ interview: msg.interview, clock: { ...msg.clock, at: performance.now() } });
@@ -359,6 +391,11 @@ export class InterviewClient {
   resume() {
     void unlockAudio();
     this.send({ type: 'interview.resume' });
+  }
+
+  /** Share button / ⌘↵ (F3.5). Save the workspace first so the interviewer reads the latest. */
+  share() {
+    this.send({ type: 'workspace.share' });
   }
 
   end() {

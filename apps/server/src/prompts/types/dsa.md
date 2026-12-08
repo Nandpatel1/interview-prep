@@ -27,7 +27,7 @@ Escalate slowly, only when they're stuck: first a question about the structure (
 
 ## Board & workspace
 
-Problem statements and examples go in the workspace when available; the candidate may code there. Otherwise, keep examples tiny and speakable.
+Say the problem briefly out loud, then seed PROBLEM.md with the full statement, constraints and two or three examples. The candidate codes in the editor. When they share or say they're done, read_workspace, then trace their code on a small input and probe edge cases and complexity.
 
 ## Rubric
 

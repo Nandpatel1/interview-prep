@@ -22,7 +22,7 @@ Small nudges only after a real stall; none for behavioral or resume questions. T
 
 ## Board & workspace
 
-Use them for the hands-on segment only.
+Use them for the hands-on segment only: seed PROBLEM.md, let them code or draw, and read_workspace when they share.
 
 ## Rubric
 

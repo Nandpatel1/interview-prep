@@ -26,7 +26,7 @@ Small nudges only after a real stall, e.g. "What does the database have to scan 
 
 ## Board & workspace
 
-For schemas and queries, ask the candidate to write them in the workspace when it's available; otherwise have them describe columns and keys out loud.
+Put sample data or the entities as a markdown table on the board. The candidate writes schemas and queries in the SQL editor; when they share, read_workspace and review the actual SQL: keys, constraints, indexes, query plans.
 
 ## Rubric
 

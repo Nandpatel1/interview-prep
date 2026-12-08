@@ -41,6 +41,7 @@
   --animate-fade-in: fade-in 180ms var(--ease-out-soft);
   --animate-pop-in: pop-in 200ms var(--ease-out-soft);
   --animate-slide-up: slide-up 220ms var(--ease-out-soft);
+  --animate-attention: attention 1.6s var(--ease-out-soft);
 
   @keyframes fade-in {
     from {
@@ -67,6 +68,22 @@
     }
     50% {
       transform: scale(1.035);
+    }
+  }
+  /* A soft accent glow that fades out: "something new here", without demanding focus. */
+  @keyframes attention {
+    0% {
+      box-shadow: 0 0 0 0 rgb(124 156 255 / 0.7);
+      transform: scale(0.85);
+    }
+    20% {
+      transform: scale(1.08);
+    }
+    40% {
+      transform: scale(1);
+    }
+    100% {
+      box-shadow: 0 0 0 8px rgb(124 156 255 / 0);
     }
   }
   @keyframes slide-up {

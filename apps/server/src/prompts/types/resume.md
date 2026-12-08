@@ -30,7 +30,7 @@ No hints about their own work; it's fine to rephrase a question.
 
 ## Board & workspace
 
-If they want to explain an architecture, they may draw it on the whiteboard.
+If they want to explain a past architecture, they can draw it on the whiteboard; read_workspace when they share. A board table works for comparing options they chose between.
 
 ## Rubric
 

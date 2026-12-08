@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import {
   encodeAudioFrame,
+  type BoardItem,
   type EndReason,
   type InterviewStatus,
   type ServerMessage,
@@ -21,6 +22,8 @@ import { InterviewClock } from './clock.js';
 import { COMPACT_AT_TOKENS, compactedPreamble, KEEP_TURNS, writeNotes } from './compactor.js';
 import { canTransition, isFinished } from './state.js';
 import type { InterviewToolHandlers } from './tools.js';
+import type { InterviewWorkspace } from '../workspace/service.js';
+import { WorkspaceError } from '../workspace/store.js';
 
 export interface SessionClient {
   send(msg: ServerMessage): void;
@@ -45,6 +48,8 @@ export interface SessionDeps {
     events: ConstructorParameters<typeof ClaudeConversation>[1],
     opts: { resume: string | null; tools: InterviewToolHandlers },
   ) => Conversation;
+  /** The candidate's files and whiteboard (Phase 3). Without it, workspace tools say so. */
+  workspace?: InterviewWorkspace;
   /** Haiku calls (compaction notes). Without it, compaction is off. */
   oneShot?: OneShot;
   /** Extra STT keyterms for this interview (e.g. the chosen technology). */
@@ -103,6 +108,7 @@ const SPOKEN_CHARS_PER_S = 15;
 /** Pauses longer than this get a note to the interviewer on resume. */
 const LONG_PAUSE_MS = 60_000;
 const HINT_TAG = '[hint]';
+const SHARE_NOTE = '(candidate shared their workspace)';
 
 const OPENING_NOTE = '(the candidate has joined the call — open the interview)';
 const BUTTON_END_NOTE =
@@ -171,7 +177,15 @@ export class InterviewSession {
         onTextDelta: (t) => this.onTextDelta(t),
         onTurnEnd: (r) => this.onTurnEnd(r.usage, r.failure),
       },
-      { resume, tools: { endInterview: (reason) => this.onEndTool(reason) } },
+      {
+        resume,
+        tools: {
+          endInterview: (reason) => this.onEndTool(reason),
+          showOnBoard: (item) => this.showOnBoard(item),
+          readWorkspace: (paths) => this.readWorkspace(paths),
+          seedWorkspace: (files) => this.seedWorkspace(files),
+        },
+      },
     );
   }
 
@@ -185,6 +199,7 @@ export class InterviewSession {
       interview: toInfo(this.row),
       clock: this.clock.state(),
       transcript: this.deps.repos.turns.transcript(this.deps.interviewId),
+      board: this.deps.repos.board.list(this.deps.interviewId),
     });
     if (isFinished(this.row.status)) return;
     // Warm both expensive connections while the candidate gets ready.
@@ -432,6 +447,70 @@ export class InterviewSession {
   /** "Stop speaking": silence the interviewer (and stop generating if it still is). */
   stopSpeaking(): void {
     this.bargeIn();
+  }
+
+  // ---- board & workspace (Phase 3) -------------------------------------------------------
+
+  /** Share button / ⌘↵: the interviewer reads the workspace now, or with the next answer. */
+  share(): void {
+    if (!this.canTalk()) return;
+    const busy = this.recording !== null || (this.reply !== null && !this.reply.speechDone);
+    if (busy) {
+      if (!this.pendingNotes.includes(SHARE_NOTE)) this.pendingNotes.push(SHARE_NOTE);
+      this.send({ type: 'workspace.shared', when: 'next_turn' });
+      return;
+    }
+    this.send({ type: 'workspace.shared', when: 'now' });
+    void this.sendToInterviewer(SHARE_NOTE, { system: true });
+  }
+
+  private showOnBoard(input: Omit<BoardItem, 'id' | 'createdAt'>): string {
+    if (isFinished(this.row.status)) return 'The interview is over.';
+    const item = this.deps.repos.board.add(this.deps.interviewId, input, new Date(this.now()));
+    this.send({ type: 'board.item', item });
+    this.log(`board: ${item.kind} "${item.title}" (${item.content.length} chars)`);
+    return 'Shown on the board.';
+  }
+
+  private readWorkspace(paths?: string[]): string {
+    const ws = this.deps.workspace;
+    if (!ws) return 'There is no workspace in this interview.';
+    const r = ws.read(paths);
+    const { full, diffs, unchanged, omitted } = r.stats;
+    // Token log (F3.5): shows the diff approach working across reads.
+    const note = `(read_workspace: ${full} full, ${diffs} diffs, ${unchanged} unchanged${omitted ? `, ${omitted} omitted` : ''} · ~${r.tokens} tokens)`;
+    this.deps.repos.turns.add({
+      interviewId: this.deps.interviewId,
+      role: 'system',
+      text: note,
+      startedAt: new Date(this.now()).toISOString(),
+    });
+    this.log(note);
+    return r.text;
+  }
+
+  private seedWorkspace(files: { path: string; content: string }[]): string {
+    const ws = this.deps.workspace;
+    if (!ws) return 'There is no workspace in this interview.';
+    if (isFinished(this.row.status)) return 'The interview is over.';
+    try {
+      const { created, skipped } = ws.seed(files);
+      if (created.length) this.send({ type: 'workspace.seeded', paths: created });
+      this.log(`seeded ${created.join(', ') || 'nothing'}`);
+      return [
+        created.length ? `Created: ${created.join(', ')}.` : 'No files created.',
+        skipped.length ? `Skipped (already exist): ${skipped.join(', ')}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    } catch (err) {
+      if (err instanceof WorkspaceError) return `Not seeded: ${err.message}`;
+      throw err;
+    }
+  }
+
+  private log(msg: string): void {
+    this.deps.log?.(msg);
   }
 
   // ---- turn flow --------------------------------------------------------------------------

@@ -4,6 +4,8 @@ import { interviewsRepo } from './interviews.js';
 import { usageRepo } from './usage.js';
 import { turnsRepo } from './turns.js';
 import { resumesRepo } from './resumes.js';
+import { boardRepo } from './board.js';
+import { snapshotsRepo } from './snapshots.js';
 
 export function repos(db: Database) {
   return {
@@ -12,6 +14,8 @@ export function repos(db: Database) {
     usage: usageRepo(db),
     turns: turnsRepo(db),
     resumes: resumesRepo(db),
+    board: boardRepo(db),
+    snapshots: snapshotsRepo(db),
   };
 }
 export type Repos = ReturnType<typeof repos>;
