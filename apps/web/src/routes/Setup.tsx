@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { ArrowLeft, ArrowRight, Mic } from 'lucide-react';
 import {
   INTERVIEW_TYPES,
@@ -13,10 +13,10 @@ import { api } from '@/lib/api';
 import { cn } from '@/lib/cn';
 import { unlockAudio } from '@/audio/context';
 import { PageHeader } from '@/components/shell/AppShell';
-import { Button, Card, Field, Input, SegmentedControl, Spinner, useToast } from '@/components/ui';
+import { Button, Card, Field, Input, Kbd, SegmentedControl, Spinner, useToast } from '@/components/ui';
 import { DURATIONS, LEVEL_LABELS, TECH_SUGGESTIONS, TYPE_INFO } from '@/features/setup/types';
 import { ResumePanel } from '@/features/setup/ResumePanel';
-import { MicCheck, SoundCheck } from '@/features/setup/ReadyCheck';
+import { MicCheck, ServicesCheck, SoundCheck } from '@/features/setup/ReadyCheck';
 
 type Step = 1 | 2 | 3;
 const STEPS: { n: Step; label: string }[] = [
@@ -35,30 +35,42 @@ interface Draft {
   focus: string;
 }
 
+/** "Try it" and "Practice this" (F5.1, F5.4) open the setup screen with a type and a focus. */
+interface Preset {
+  type?: InterviewType;
+  focus?: string;
+}
+
 /** `/new` — the setup screen (F2.1): type → details → ready check → Start. */
 export default function Setup() {
   const navigate = useNavigate();
   const toast = useToast();
-  const [step, setStep] = useState<Step>(1);
+  const location = useLocation();
+  const [preset] = useState(() => {
+    const st = location.state as Preset | null;
+    return st?.type && (INTERVIEW_TYPES as readonly string[]).includes(st.type) ? st : null;
+  });
+  // A preset type skips straight to the details.
+  const [step, setStep] = useState<Step>(preset ? 2 : 1);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [resume, setResume] = useState<Resume | null | undefined>(undefined);
   const [starting, setStarting] = useState(false);
 
-  // Pre-fill with the last interview's choices (or the default duration).
+  // Pre-fill: length and level from Settings (F7.2), the rest from the last interview, then the preset.
   useEffect(() => {
     void Promise.all([api.lastConfig().catch(() => null), api.settings().catch(() => null)]).then(
       ([last, s]) => {
         setSettings(s);
-        const durationMin = last?.durationMin ?? s?.defaultDurationMin ?? 30;
+        const durationMin = s?.defaultDurationMin ?? last?.durationMin ?? 30;
         setDraft({
-          type: last?.type ?? 'hld',
-          level: last?.level ?? 'mid',
+          type: preset?.type ?? last?.type ?? 'hld',
+          level: s?.defaultLevel ?? last?.level ?? 'mid',
           durationMin,
           custom: !(DURATIONS as readonly number[]).includes(durationMin),
           tech: last?.tech ?? '',
           role: last?.role ?? '',
-          focus: last?.focus ?? '',
+          focus: preset ? (preset.focus ?? '') : (last?.focus ?? ''),
         });
       },
     );
@@ -66,7 +78,7 @@ export default function Setup() {
       .resumes()
       .then((list) => setResume(list.find((r) => r.isActive) ?? null))
       .catch(() => setResume(null));
-  }, []);
+  }, [preset]);
 
   if (!draft) return <Spinner />;
   const set = (p: Partial<Draft>) => setDraft({ ...draft, ...p });
@@ -143,6 +155,7 @@ export default function Setup() {
 
         {step === 2 && (
           <div className="grid max-w-2xl gap-8">
+            <ChosenType type={draft.type} onChange={() => setStep(1)} />
             {draft.type === 'tech' && (
               <Field label="Which technology?">
                 <Input
@@ -257,11 +270,24 @@ export default function Setup() {
               </p>
               {draft.focus.trim() && <p className="mt-2 text-sm text-muted">Focus: {draft.focus.trim()}</p>}
             </Card>
-            <MicCheck deviceId={settings?.micDeviceId ?? null} onOk={() => {}} />
+            <ServicesCheck />
+            <MicCheck
+              deviceId={settings?.micDeviceId ?? null}
+              onOk={() => {}}
+              onDeviceChange={(micDeviceId) =>
+                void api
+                  .updateSettings({ micDeviceId })
+                  .then(setSettings)
+                  .catch(() => {})
+              }
+            />
             <SoundCheck onOk={() => {}} />
             <p className="text-[13px] text-muted">
-              The interviewer opens as soon as you start. Press the talk shortcut to answer, and again to
-              send.
+              The interviewer opens as soon as you start.{' '}
+              {settings?.pttMode === 'hold'
+                ? 'Hold the talk shortcut while you answer, and let go to send.'
+                : 'Press the talk shortcut to answer, and again to send.'}{' '}
+              Press <Kbd combo="?" className="mx-0.5 align-middle" /> in the room for all shortcuts.
             </p>
           </div>
         )}
@@ -329,5 +355,24 @@ function Stepper({ step, onPick }: { step: Step; onPick: (n: Step) => void }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+/** The type picked on step 1 (or preset from the dashboard), with a way back. */
+function ChosenType({ type, onChange }: { type: InterviewType; onChange: () => void }) {
+  const info = TYPE_INFO[type];
+  const Icon = info.icon;
+  return (
+    <div className="-mb-2 flex items-center gap-2.5 text-sm">
+      <Icon size={16} className="text-accent" />
+      <span className="font-medium text-fg">{info.label}</span>
+      <button
+        type="button"
+        onClick={onChange}
+        className="cursor-pointer text-[13px] text-faint transition-colors hover:text-accent"
+      >
+        Change
+      </button>
+    </div>
   );
 }

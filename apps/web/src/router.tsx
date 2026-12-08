@@ -6,7 +6,11 @@ import InterviewRoom from '@/routes/InterviewRoom';
 import NotFound from '@/routes/NotFound';
 import Setup from '@/routes/Setup';
 import Report from '@/routes/Report';
-import { History, Memory, Settings } from '@/routes/pages';
+import History from '@/routes/History';
+import Progress from '@/routes/Progress';
+import Usage from '@/routes/Usage';
+import Settings from '@/routes/Settings';
+import Memory from '@/routes/Memory';
 
 export const router = createBrowserRouter([
   // Focus mode: no sidebar.
@@ -17,7 +21,9 @@ export const router = createBrowserRouter([
       { index: true, element: <Dashboard /> },
       { path: 'new', element: <Setup /> },
       { path: 'report/:id', element: <Report /> },
+      { path: 'progress/:type', element: <Progress /> },
       { path: 'history', element: <History /> },
+      { path: 'usage', element: <Usage /> },
       { path: 'memory', element: <Memory /> },
       { path: 'settings', element: <Settings /> },
       { path: 'dev/ui', element: <DevUi /> },

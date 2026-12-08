@@ -8,9 +8,11 @@ export interface InterviewRow extends InterviewInfo {
   elapsedMs: number;
   debriefSessionId: string | null;
   debriefMd: string | null;
+  /** The memory brief given to the interviewer (F6.4); null until the room first opened. */
+  briefMd: string | null;
 }
 
-interface Raw {
+export interface Raw {
   id: string;
   type: string;
   config_json: string;
@@ -24,9 +26,10 @@ interface Raw {
   elapsed_ms: number;
   debrief_session_id: string | null;
   debrief_md: string | null;
+  brief_md: string | null;
 }
 
-const toRow = (r: Raw): InterviewRow => {
+export const toRow = (r: Raw): InterviewRow => {
   const config = JSON.parse(r.config_json) as Partial<InterviewConfig>;
   return {
     id: r.id,
@@ -42,6 +45,7 @@ const toRow = (r: Raw): InterviewRow => {
     elapsedMs: r.elapsed_ms,
     debriefSessionId: r.debrief_session_id,
     debriefMd: r.debrief_md,
+    briefMd: r.brief_md ?? null,
   };
 };
 
@@ -106,6 +110,10 @@ export function interviewsRepo(db: Database) {
     },
     setSdkSession(id: string, sessionId: string): void {
       db.prepare('UPDATE interviews SET sdk_session_id = ? WHERE id = ?').run(sessionId, id);
+    },
+    /** Stored once, so the interviewer's prompt is the same bytes after a restart (F6.4). */
+    setBrief(id: string, md: string): void {
+      db.prepare('UPDATE interviews SET brief_md = ? WHERE id = ? AND brief_md IS NULL').run(md, id);
     },
     setDebriefSession(id: string, sessionId: string): void {
       db.prepare('UPDATE interviews SET debrief_session_id = ? WHERE id = ?').run(sessionId, id);

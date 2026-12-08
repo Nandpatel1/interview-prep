@@ -2,10 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { parseConfig } from './config.js';
 
 describe('parseConfig', () => {
-  it('explains how to fix a missing key', () => {
+  it('starts without a key (the welcome screen explains it) but rejects a malformed one', () => {
     const r = parseConfig({});
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.message).toMatch(/DEEPGRAM_API_KEY is missing.*\.env/);
+    expect(r.ok && r.config.deepgramApiKey).toBe('');
+    const bad = parseConfig({ DEEPGRAM_API_KEY: 'short' });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.message).toMatch(/DEEPGRAM_API_KEY looks too short.*\.env/);
+  });
+
+  it('enables fake providers only when asked', () => {
+    expect(parseConfig({}).ok && (parseConfig({}) as { config: { fake?: unknown } }).config.fake).toBeFalsy();
+    const r = parseConfig({ FAKE_CLAUDE: '1', FAKE_VOICE: 'true' });
+    expect(r.ok && r.config.fake).toEqual({ claude: true, voice: true });
   });
 
   it('applies defaults', () => {

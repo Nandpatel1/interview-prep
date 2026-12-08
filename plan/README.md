@@ -35,7 +35,7 @@ A **local web app** for realistic mock interviews by voice.
 | Claude access | **Claude Agent SDK** (`@anthropic-ai/claude-agent-sdk`) using the logged-in Claude Code subscription | Uses the user's subscription, not an API key. |
 | Voice out (TTS) | **Deepgram Aura-2**, streamed | User's choice after a local + cloud bake-off. Fast and natural. Local models were slower or less natural on the M2 Air. |
 | Voice in (STT) | **Deepgram Nova-3**, streamed while recording, with keyterms (tech vocabulary). Built behind an `SttProvider` interface so a free local model (Parakeet via MLX) can replace it later | Costs only ~$0.10–0.15 of a ~$0.60 interview (TTS is ~$0.45). The $200 credit still covers ~330 interviews vs ~440 with TTS alone. Gives live captions, keyterms, instant final transcript, and no RAM use on the 16 GB Mac. |
-| Talk mode | Push-to-talk **toggle**. Default shortcut **⌥ Space** (rebindable), plus an on-screen mic button | User's requirement. Works while typing in the editor. |
+| Talk mode | Push-to-talk **toggle**. Default shortcut **⌥ Space** (rebindable), plus an on-screen mic button. Hold-to-talk is an option in Settings (F7.2) | User's requirement. Works while typing in the editor. |
 | Storage | **SQLite** (`data/app.db`, better-sqlite3, FTS5) + workspace files under `data/workspaces/` | Local, zero-setup, one file, full-text search built in. |
 | UI | Dark mode only, spacious, calm. React + Vite + Tailwind | User's requirement: "very smooth, beautiful, intuitive, not cluttered". |
 
@@ -63,9 +63,9 @@ A **local web app** for realistic mock interviews by voice.
 | 2 | Interview engine | [phase-2-interview-engine.md](phase-2-interview-engine.md) | Setup screen, interview types, human-like interviewer, timer, ending, compaction | ✅ (your voice run pending) |
 | 3 | Workspace | [phase-3-workspace.md](phase-3-workspace.md) | Interviewer board, code editor, file tree for LLD, HLD whiteboard | ✅ (your voice run pending) |
 | 4 | Evaluation & debrief | [phase-4-evaluation-and-debrief.md](phase-4-evaluation-and-debrief.md) | Score + report at the end, then optional post-interview discussion | ✅ (your voice run pending) |
-| 5 | Dashboard & history | [phase-5-dashboard.md](phase-5-dashboard.md) | Progress per interview type, history, usage | ⬜ |
-| 6 | Memory system | [phase-6-memory.md](phase-6-memory.md) | Human-like memory: keep what matters, forget the rest, recall on demand | ⬜ |
-| 7 | Polish & hardening | [phase-7-polish.md](phase-7-polish.md) | Settings, animation, resilience, docs, end-to-end test | ⬜ |
+| 5 | Dashboard & history | [phase-5-dashboard.md](phase-5-dashboard.md) | Progress per interview type, history, usage | ✅ (your check pending) |
+| 6 | Memory system | [phase-6-memory.md](phase-6-memory.md) | Human-like memory: keep what matters, forget the rest, recall on demand | ✅ (your voice run pending) |
+| 7 | Polish & hardening | [phase-7-polish.md](phase-7-polish.md) | Settings, animation, resilience, docs, end-to-end test | ✅ (your voice run pending) |
 
 **Why this order:**
 - Phases 0 and 1 settle the two riskiest parts: Claude via the subscription, and voice latency.

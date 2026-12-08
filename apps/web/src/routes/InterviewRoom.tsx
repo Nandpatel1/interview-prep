@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  AudioLines,
   Keyboard,
   MessagesSquare,
   Pause,
@@ -34,6 +35,8 @@ import { MicButton } from '@/features/interview/components/MicButton';
 import { TranscriptPanel } from '@/features/interview/components/TranscriptPanel';
 import { LatencyOverlay } from '@/features/interview/components/LatencyOverlay';
 import { MicPermission, MicPicker } from '@/features/interview/components/MicSetup';
+import { ShortcutsDialog } from '@/features/interview/components/ShortcutsDialog';
+import { isTyping, ROOM_KEYS } from '@/features/interview/shortcuts';
 import { LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
 import { DEFAULT_WORKSPACE_SIZE, useWorkspaceLayout } from '@/features/workspace/layout';
 import { WorkspacePane } from '@/features/workspace/WorkspacePane';
@@ -53,22 +56,37 @@ export default function InterviewRoom() {
   const wantDebrief = navState?.debrief === true;
   const { client, snap, settings, setMicDevice } = useInterview(id);
   const ptt = settings?.pttKey ?? 'Alt+Space';
-  usePushToTalk(client, ptt);
+  const pttMode = settings?.pttMode ?? 'toggle';
+  usePushToTalk(client, ptt, pttMode);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
 
   const [showTranscript, setShowTranscript] = useState(() => localStorage.getItem(TRANSCRIPT_KEY) === '1');
   useEffect(() => localStorage.setItem(TRANSCRIPT_KEY, showTranscript ? '1' : '0'), [showTranscript]);
 
   const [showLatency, setShowLatency] = useState(false);
+  // Room shortcuts (F7.5). Modifier combos work even while typing; `?` only outside text fields.
   useEffect(() => {
+    if (!client) return;
     const onKey = (e: KeyboardEvent) => {
-      if (matchesShortcut(e, 'Meta+Shift+L')) {
+      const s = client.snap.interview?.status;
+      const act = (fn: () => void) => {
         e.preventDefault();
-        setShowLatency((v) => !v);
-      }
+        fn();
+      };
+      if (matchesShortcut(e, ROOM_KEYS.latency)) act(() => setShowLatency((v) => !v));
+      else if (matchesShortcut(e, ROOM_KEYS.transcript)) act(() => setShowTranscript((v) => !v));
+      else if (matchesShortcut(e, ROOM_KEYS.pause))
+        act(() => (s === 'live' ? client.pause() : s === 'paused' ? client.resume() : undefined));
+      else if (matchesShortcut(e, ROOM_KEYS.end))
+        act(() => (s === 'live' || s === 'paused' ? setConfirmEnd(true) : undefined));
+      else if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping())
+        act(() => setShowShortcuts((v) => !v));
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+    // Capture phase: the code editor and whiteboard can't swallow these first.
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [client]);
 
   const status = snap.interview?.status;
   const notStarted =
@@ -132,7 +150,16 @@ export default function InterviewRoom() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar client={client} snap={snap} interview={iv} mode={mode} notStarted={notStarted} />
+      <TopBar
+        client={client}
+        snap={snap}
+        interview={iv}
+        mode={mode}
+        notStarted={notStarted}
+        confirm={confirmEnd}
+        setConfirm={setConfirmEnd}
+        onShortcuts={() => setShowShortcuts(true)}
+      />
 
       {showAfter ? (
         // The workspace and board stay viewable (read-only) next to the summary.
@@ -165,7 +192,13 @@ export default function InterviewRoom() {
                   />
                 ) : (
                   <>
-                    <StatusLine snap={snap} ptt={ptt} onStop={() => client.stopSpeaking()} />
+                    {canTalk && <VoiceDownBanner down={snap.voiceDown} />}
+                    <StatusLine
+                      snap={snap}
+                      ptt={ptt}
+                      hold={pttMode === 'hold'}
+                      onStop={() => client.stopSpeaking()}
+                    />
                     <Caption snap={snap} />
                   </>
                 )}
@@ -194,6 +227,8 @@ export default function InterviewRoom() {
             <div className="flex w-full max-w-2xl flex-col items-center gap-3 pb-6">
               {!notStarted && canTalk && (
                 <TypeInstead
+                  // F7.4: with speech-to-text down, typing is the way to answer.
+                  forceOpen={snap.voiceDown.stt}
                   disabled={snap.connection !== 'open' || phase === 'recording'}
                   onSend={(t) => client.sendText(t)}
                 />
@@ -209,6 +244,7 @@ export default function InterviewRoom() {
       )}
 
       {showLatency && <LatencyOverlay metrics={snap.metrics} onClose={() => setShowLatency(false)} />}
+      <ShortcutsDialog open={showShortcuts} onOpenChange={setShowShortcuts} ptt={ptt} pttMode={pttMode} />
     </div>
   );
 }
@@ -274,14 +310,19 @@ function TopBar({
   interview,
   mode,
   notStarted,
+  confirm,
+  setConfirm,
+  onShortcuts,
 }: {
   client: InterviewClient;
   snap: InterviewSnapshot;
   interview: InterviewInfo;
   mode: RoomMode;
   notStarted: boolean;
+  confirm: boolean;
+  setConfirm: (open: boolean) => void;
+  onShortcuts: () => void;
 }) {
-  const [confirm, setConfirm] = useState(false);
   const { config, status } = interview;
   const title = config.playground
     ? 'Practice room'
@@ -317,6 +358,15 @@ function TopBar({
 
       {mode === 'interview' && (
         <div className="flex items-center gap-2">
+          <Tooltip content="Keyboard shortcuts (?)">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Keyboard shortcuts"
+              icon={<Keyboard size={15} />}
+              onClick={onShortcuts}
+            />
+          </Tooltip>
           <Timer client={client} snap={snap} />
           {status === 'paused' ? (
             <Button variant="ghost" size="sm" icon={<Play size={14} />} onClick={() => client.resume()}>
@@ -447,17 +497,51 @@ function PausedOverlay({ onResume }: { onResume: () => void }) {
 
 // ---- conversation ---------------------------------------------------------------------------
 
-function StatusLine({ snap, ptt, onStop }: { snap: InterviewSnapshot; ptt: string; onStop: () => void }) {
+/** Deepgram failed (F7.4): say what still works. Disappears as soon as voice is back. */
+function VoiceDownBanner({ down }: { down: InterviewSnapshot['voiceDown'] }) {
+  if (!down.tts && !down.stt) return null;
+  const text =
+    down.tts && down.stt
+      ? 'Voice is unavailable right now. Keep going by typing; the interviewer’s replies appear as text.'
+      : down.stt
+        ? 'Speech-to-text isn’t working right now. Type your answers below; you can try the mic again any time.'
+        : 'The interviewer’s voice isn’t working right now. Their replies appear as text; you can still talk.';
+  return (
+    <div
+      role="status"
+      className="flex max-w-xl animate-slide-up items-start gap-2.5 rounded-control border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-left text-sm text-fg"
+    >
+      <AudioLines size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden />
+      {text}
+    </div>
+  );
+}
+
+function StatusLine({
+  snap,
+  ptt,
+  hold,
+  onStop,
+}: {
+  snap: InterviewSnapshot;
+  ptt: string;
+  hold: boolean;
+  onStop: () => void;
+}) {
   const wrapping = snap.interview?.status === 'wrapping';
   const text: Record<InterviewSnapshot['phase'], React.ReactNode> = {
     idle: wrapping ? (
       'Wrapping up…'
     ) : (
       <>
-        Your turn · press <Kbd combo={ptt} className="mx-1 align-middle" /> to talk
+        Your turn · {hold ? 'hold' : 'press'} <Kbd combo={ptt} className="mx-1 align-middle" /> to talk
       </>
     ),
-    recording: (
+    recording: hold ? (
+      <>
+        Listening · release to send · <Kbd combo="Escape" className="mx-1 align-middle" /> to cancel
+      </>
+    ) : (
       <>
         Listening · <Kbd combo={ptt} className="mx-1 align-middle" /> to send ·{' '}
         <Kbd combo="Escape" className="mx-1 align-middle" /> to cancel
@@ -491,12 +575,23 @@ function StatusLine({ snap, ptt, onStop }: { snap: InterviewSnapshot; ptt: strin
 /** Live captions: what you're saying while recording, the interviewer's words while it speaks. */
 function Caption({ snap }: { snap: InterviewSnapshot }) {
   const live = snap.phase === 'recording' || snap.phase === 'transcribing';
-  const text = live ? snap.partial : snap.streaming ? snap.streaming.text.slice(0, snap.streaming.shown) : '';
+  // Captions normally follow the audio. With the voice down (F7.4) there is no audio to follow,
+  // so show the interviewer's whole reply, and keep the last one up until the next.
+  const silent = snap.voiceDown.tts;
+  const lastReply = silent ? (snap.transcript.findLast((t) => t.role === 'interviewer')?.text ?? '') : '';
+  const text = live
+    ? snap.partial
+    : silent
+      ? (snap.streaming?.text ?? lastReply)
+      : snap.streaming
+        ? snap.streaming.text.slice(0, snap.streaming.shown)
+        : '';
   return (
     <p
       aria-live="polite"
       className={cn(
-        'line-clamp-4 max-w-2xl text-balance text-[19px] leading-relaxed transition-colors',
+        'max-w-2xl text-balance text-[19px] leading-relaxed transition-colors',
+        silent ? 'line-clamp-[8]' : 'line-clamp-4',
         live ? 'text-muted italic' : 'text-fg',
       )}
     >
@@ -538,20 +633,23 @@ function TranscriptDrawer({
 
 function TypeInstead({
   disabled,
+  forceOpen,
   onSend,
 }: {
   disabled: boolean;
+  forceOpen: boolean;
   onSend: (text: string) => Promise<boolean>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [opened, setOpen] = useState(false);
   const [text, setText] = useState('');
+  const open = opened || forceOpen;
   if (!open) {
     return (
       <button
         onClick={() => setOpen(true)}
         className="inline-flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-faint transition-colors hover:text-muted"
       >
-        <Keyboard size={14} /> Type instead
+        <Keyboard size={14} aria-hidden /> Type instead
       </button>
     );
   }
@@ -568,6 +666,7 @@ function TypeInstead({
     >
       <input
         autoFocus
+        aria-label="Your answer"
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => e.key === 'Escape' && (setOpen(false), e.stopPropagation())}

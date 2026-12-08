@@ -1,3 +1,4 @@
+import { motion } from 'motion/react';
 import type { HireSignal } from '@ip/shared';
 import { cn } from '@/lib/cn';
 
@@ -58,7 +59,7 @@ export function ScoreRing({ value, size = 132 }: { value: number | null; size?: 
       <svg width={size} height={size} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth={stroke} className="stroke-line" />
         {band && (
-          <circle
+          <motion.circle
             cx={size / 2}
             cy={size / 2}
             r={r}
@@ -66,8 +67,10 @@ export function ScoreRing({ value, size = 132 }: { value: number | null; size?: 
             strokeWidth={stroke}
             strokeLinecap="round"
             strokeDasharray={c}
-            strokeDashoffset={c * (1 - (value ?? 0) / 100)}
-            className={cn(STROKE[band], 'transition-[stroke-dashoffset] duration-700 ease-out')}
+            initial={{ strokeDashoffset: c }}
+            animate={{ strokeDashoffset: c * (1 - (value ?? 0) / 100) }}
+            transition={{ duration: 0.25, ease: 'easeOut', delay: 0.05 }}
+            className={STROKE[band]}
           />
         )}
       </svg>

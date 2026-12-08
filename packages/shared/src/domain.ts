@@ -25,17 +25,44 @@ export const INTERVIEW_STATUSES = [
 ] as const;
 export type InterviewStatus = (typeof INTERVIEW_STATUSES)[number];
 
-export type InterviewerModel = 'claude-opus-5-5' | 'claude-sonnet-5-5';
-export type Effort = 'low' | 'medium' | 'high';
+export const INTERVIEWER_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'] as const;
+export type InterviewerModel = (typeof INTERVIEWER_MODELS)[number];
+export const EFFORTS = ['low', 'medium', 'high'] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const PTT_MODES = ['toggle', 'hold'] as const;
+/** toggle: press to start, press again to send · hold: talk while the key is held. */
+export type PttMode = (typeof PTT_MODES)[number];
 
 export interface AppSettings {
   voice: string;
+  /** Aura-2 speaking speed, 0.7–1.5 (1 = normal). */
+  voiceSpeed: number;
   pttKey: string;
+  pttMode: PttMode;
   micDeviceId: string | null;
   defaultDurationMin: number;
+  defaultLevel: Level;
   interviewerModel: InterviewerModel;
   interviewerEffort: Effort;
+  /** Starting Deepgram credit in USD; usage is subtracted to estimate what's left (F5.6). */
+  deepgramCreditUsd: number;
+  /** The first-run welcome was completed or skipped (F7.6). */
+  onboarded: boolean;
 }
+
+export const VOICE_SPEED = { min: 0.7, max: 1.5, step: 0.05 } as const;
+
+/** Aura-2 voices offered in Settings: the ones compared in the F0.5 bake-off. */
+export const VOICES: { id: string; label: string; note: string }[] = [
+  { id: 'aura-2-arcas-en', label: 'Arcas', note: 'Male · American · natural, smooth, clear' },
+  { id: 'aura-2-orion-en', label: 'Orion', note: 'Male · American · approachable, calm, polite' },
+  { id: 'aura-2-pluto-en', label: 'Pluto', note: 'Male · American · smooth, calm, empathetic' },
+  { id: 'aura-2-draco-en', label: 'Draco', note: 'Male · British · warm, approachable, baritone' },
+  { id: 'aura-2-athena-en', label: 'Athena', note: 'Female · American · calm, smooth, professional' },
+  { id: 'aura-2-hera-en', label: 'Hera', note: 'Female · American · smooth, warm, professional' },
+  { id: 'aura-2-vesta-en', label: 'Vesta', note: 'Female · American · natural, patient, empathetic' },
+  { id: 'aura-2-juno-en', label: 'Juno', note: 'Female · American · natural, engaging, breathy' },
+];
 
 /** Default interviewer voice — chosen by the user in F0.5. */
 export const DEFAULT_VOICE = 'aura-2-arcas-en';
@@ -170,3 +197,41 @@ export type EvaluationStatus =
       summary: string;
       insufficient?: boolean;
     };
+
+// ---- memory (Phase 6) -----------------------------------------------------------------------
+
+export const MEMORY_KINDS = [
+  'weakness',
+  'strength',
+  'question_asked',
+  'topic_covered',
+  'goal',
+  'preference',
+  'context',
+] as const;
+export type MemoryKind = (typeof MEMORY_KINDS)[number];
+
+export const MEMORY_STATUSES = ['active', 'resolved', 'archived'] as const;
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+
+/** Interview types an item applies to; `'*'` = every type. */
+export type MemoryTypeTag = InterviewType | '*';
+
+/** One remembered fact (F6.1), e.g. "weak at cache invalidation". */
+export interface MemoryItem {
+  id: string;
+  kind: MemoryKind;
+  typeTags: MemoryTypeTag[];
+  text: string;
+  /** 1–5. */
+  importance: number;
+  /** How many interviews confirmed it. */
+  evidenceCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  status: MemoryStatus;
+  /** Pinned items are never forgotten. */
+  pinned: boolean;
+  /** The rubric dimension a weakness or strength belongs to, if any. */
+  dimension: string | null;
+}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Tabs } from 'radix-ui';
+import { motion } from 'motion/react';
 import {
   CodeXml,
   Database,
@@ -182,99 +183,107 @@ export function WorkspacePane({
   }
 
   return (
-    <Tabs.Root
-      value={tab}
-      onValueChange={(v) => onChange({ tab: v as WorkspaceTab })}
-      className="flex h-full min-h-0 flex-col bg-panel/40"
+    // Workspace slide-in (F7.1) when it opens.
+    <motion.div
+      initial={{ opacity: 0, x: 24 }}
+      animate={{ opacity: 1, x: 0 }}
+      transition={{ duration: 0.22, ease: 'easeOut' }}
+      className="h-full min-h-0"
     >
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line pr-2 pl-3">
-        <Tabs.List aria-label="Workspace" className="flex h-full items-center gap-1">
-          <TabTrigger value="board" icon={Presentation} attention={unseen}>
-            Board
-          </TabTrigger>
-          <TabTrigger value="workspace" icon={Mode.icon}>
-            Your workspace
-          </TabTrigger>
-        </Tabs.List>
-        <div className="flex items-center gap-1.5">
-          {readOnly && <Badge>Read-only</Badge>}
-          {!readOnly && onShare && (
+      <Tabs.Root
+        value={tab}
+        onValueChange={(v) => onChange({ tab: v as WorkspaceTab })}
+        className="flex h-full min-h-0 flex-col bg-panel/40"
+      >
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line pr-2 pl-3">
+          <Tabs.List aria-label="Workspace" className="flex h-full items-center gap-1">
+            <TabTrigger value="board" icon={Presentation} attention={unseen}>
+              Board
+            </TabTrigger>
+            <TabTrigger value="workspace" icon={Mode.icon}>
+              Your workspace
+            </TabTrigger>
+          </Tabs.List>
+          <div className="flex items-center gap-1.5">
+            {readOnly && <Badge>Read-only</Badge>}
+            {!readOnly && onShare && (
+              <Tooltip
+                content={
+                  <>
+                    Let the interviewer look at your work <Kbd combo={SHARE_KEY} className="ml-1" />
+                  </>
+                }
+              >
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Send size={13} />}
+                  disabled={!canShare}
+                  onClick={() => void share()}
+                >
+                  Share
+                </Button>
+              </Tooltip>
+            )}
             <Tooltip
               content={
                 <>
-                  Let the interviewer look at your work <Kbd combo={SHARE_KEY} className="ml-1" />
+                  Hide workspace <Kbd combo={TOGGLE_WORKSPACE_KEY} className="ml-1" />
                 </>
               }
             >
               <Button
-                variant="secondary"
+                variant="ghost"
                 size="sm"
-                icon={<Send size={13} />}
-                disabled={!canShare}
-                onClick={() => void share()}
-              >
-                Share
-              </Button>
+                aria-label="Hide workspace"
+                icon={<PanelRightClose size={16} />}
+                onClick={() => onChange({ collapsed: true })}
+              />
             </Tooltip>
-          )}
-          <Tooltip
-            content={
-              <>
-                Hide workspace <Kbd combo={TOGGLE_WORKSPACE_KEY} className="ml-1" />
-              </>
-            }
-          >
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Hide workspace"
-              icon={<PanelRightClose size={16} />}
-              onClick={() => onChange({ collapsed: true })}
-            />
-          </Tooltip>
-        </div>
-      </div>
-
-      {/* Both tabs stay mounted (forceMount) so the editor and whiteboard keep their state. */}
-      <Tabs.Content
-        value="board"
-        forceMount
-        className="min-h-0 flex-1 overflow-y-auto outline-none data-[state=inactive]:hidden"
-      >
-        <Board items={board} onOpenInEditor={readOnly ? undefined : (i) => void openInEditor(i)} />
-      </Tabs.Content>
-      <Tabs.Content
-        value="workspace"
-        forceMount
-        className="flex min-h-0 flex-1 flex-col outline-none data-[state=inactive]:hidden"
-      >
-        {mode === 'whiteboard' && (
-          <div className="flex h-11 shrink-0 items-center border-b border-line px-3">
-            <SegmentedControl
-              ariaLabel="Workspace view"
-              value={view}
-              onChange={setView}
-              options={[
-                { value: 'whiteboard', label: 'Whiteboard' },
-                { value: 'files', label: 'Files' },
-              ]}
-              className="scale-90 origin-left"
-            />
           </div>
-        )}
-        <div className="min-h-0 flex-1">
-          {mode === 'whiteboard' && view === 'whiteboard'
-            ? whiteboard && <Whiteboard store={whiteboard} readOnly={readOnly} />
-            : files && (
-                <FilesWorkspace
-                  files={files}
-                  mode={mode === 'whiteboard' ? 'files' : mode}
-                  tech={config.tech}
-                />
-              )}
         </div>
-      </Tabs.Content>
-    </Tabs.Root>
+
+        {/* Both tabs stay mounted (forceMount) so the editor and whiteboard keep their state. */}
+        <Tabs.Content
+          value="board"
+          forceMount
+          className="min-h-0 flex-1 overflow-y-auto outline-none data-[state=inactive]:hidden"
+        >
+          <Board items={board} onOpenInEditor={readOnly ? undefined : (i) => void openInEditor(i)} />
+        </Tabs.Content>
+        <Tabs.Content
+          value="workspace"
+          forceMount
+          className="flex min-h-0 flex-1 flex-col outline-none data-[state=inactive]:hidden"
+        >
+          {mode === 'whiteboard' && (
+            <div className="flex h-11 shrink-0 items-center border-b border-line px-3">
+              <SegmentedControl
+                ariaLabel="Workspace view"
+                value={view}
+                onChange={setView}
+                options={[
+                  { value: 'whiteboard', label: 'Whiteboard' },
+                  { value: 'files', label: 'Files' },
+                ]}
+                className="scale-90 origin-left"
+              />
+            </div>
+          )}
+          <div className="min-h-0 flex-1">
+            {mode === 'whiteboard' && view === 'whiteboard'
+              ? whiteboard && <Whiteboard store={whiteboard} readOnly={readOnly} />
+              : files && (
+                  <FilesWorkspace
+                    files={files}
+                    mode={mode === 'whiteboard' ? 'files' : mode}
+                    tech={config.tech}
+                  />
+                )}
+          </div>
+        </Tabs.Content>
+      </Tabs.Root>
+    </motion.div>
   );
 }
 

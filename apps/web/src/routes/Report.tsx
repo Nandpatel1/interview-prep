@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Sparkles,
   ThumbsUp,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import type { DimensionScore, QuestionReview, ReportResponse, TranscriptTurn } from '@ip/shared';
@@ -21,6 +22,10 @@ import { HirePill, ScoreRing, formatDuration } from '@/features/report/score';
 import { Markdown } from '@/features/workspace/board/Markdown';
 import { workspaceDefaults, type WorkspaceTab } from '@/features/workspace/layout';
 import { WorkspacePane } from '@/features/workspace/WorkspacePane';
+import { DeleteInterviewDialog } from '@/features/history/DeleteInterviewDialog';
+import { allInput, PurposeTable, sumTokens } from '@/features/usage/PurposeTable';
+import { formatCount, formatMinutes, formatUsd, longDate } from '@/lib/format';
+import { PageSkeleton } from '@/components/shell/Skeleton';
 
 const END_REASON: Record<string, string> = {
   interviewer: 'Interviewer wrapped up',
@@ -37,6 +42,7 @@ export default function Report() {
   const [data, setData] = useState<ReportResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // Bumped to fetch again (polling while evaluating, after a retry).
   const [version, setVersion] = useState(0);
@@ -83,11 +89,7 @@ export default function Report() {
     );
   }
   if (!data) {
-    return (
-      <div className="flex justify-center py-24">
-        {error ? <p className="text-sm text-danger">{error}</p> : <Spinner />}
-      </div>
-    );
+    return <PageSkeleton shape="report" error={error} />;
   }
 
   const { interview, report } = data;
@@ -231,6 +233,34 @@ export default function Report() {
           <Collapsible title="Final workspace and board" meta="read-only">
             <FinalWorkspace data={data} />
           </Collapsible>
+          {data.brief && (
+            <Collapsible
+              title="What the interviewer remembered"
+              meta={`memory brief · ~${Math.ceil(data.brief.length / 4)} tokens`}
+            >
+              <pre className="whitespace-pre-wrap px-6 py-5 font-mono text-[12.5px] leading-relaxed text-muted">
+                {data.brief}
+              </pre>
+            </Collapsible>
+          )}
+          <Collapsible
+            title="Usage"
+            meta={`${formatCount(sumTokens(data.usage, allInput) + sumTokens(data.usage, (c) => c.output))} Claude tokens · ${formatUsd(data.usage.deepgramUsd)} Deepgram`}
+          >
+            <UsageDetails data={data} />
+          </Collapsible>
+          <div className="flex justify-end">
+            <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => setDeleting(true)}>
+              Delete interview
+            </Button>
+          </div>
+          <DeleteInterviewDialog
+            interviewId={interview.id}
+            label={`${config.playground ? 'Practice room' : TYPE_INFO[config.type].label} on ${longDate(interview.startedAt ?? interview.createdAt)}`}
+            open={deleting}
+            onOpenChange={setDeleting}
+            onDeleted={() => void navigate('/history', { replace: true })}
+          />
         </>
       )}
     </div>
@@ -475,6 +505,32 @@ function Collapsible({ title, meta, children }: { title: string; meta?: string; 
       </button>
       {open && <div className="animate-fade-in border-t border-line">{children}</div>}
     </Card>
+  );
+}
+
+function UsageDetails({ data }: { data: ReportResponse }) {
+  const u = data.usage;
+  return (
+    <div className="flex flex-col gap-5 px-6 py-5">
+      <div className="flex flex-wrap gap-x-10 gap-y-3 text-sm">
+        <span className="text-muted">
+          Speech recognised <span className="font-medium text-fg">{formatMinutes(u.sttSeconds)}</span>
+        </span>
+        <span className="text-muted">
+          Characters spoken <span className="font-medium text-fg">{formatCount(u.ttsChars)}</span>
+        </span>
+        <span className="text-muted">
+          Deepgram cost <span className="font-medium text-fg">{formatUsd(u.deepgramUsd)}</span>
+        </span>
+        {u.cacheEfficiency !== null && (
+          <span className="text-muted">
+            Cache efficiency{' '}
+            <span className="font-medium text-fg">{Math.round(u.cacheEfficiency * 100)}%</span>
+          </span>
+        )}
+      </div>
+      <PurposeTable totals={u} />
+    </div>
   );
 }
 

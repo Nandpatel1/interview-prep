@@ -18,6 +18,7 @@ const EMPTY: InterviewSnapshot = {
   board: [],
   seeded: null,
   evaluation: { state: 'pending' },
+  voiceDown: { tts: false, stt: false },
 };
 const noop = () => () => {};
 
@@ -25,21 +26,32 @@ const noop = () => () => {};
 export function useInterview(interviewId: string) {
   const toast = useToast();
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  /** The first settings request finished (or failed): the room can start either way. */
+  const [ready, setReady] = useState(false);
   const [client, setClient] = useState<InterviewClient | null>(null);
 
   useEffect(() => {
     let alive = true;
-    api
-      .settings()
-      .then((s) => alive && setSettings(s))
-      .catch(() => alive && setSettings(null));
+    let timer: number | undefined;
+    // If the server is down, start with defaults (the socket reconnects by itself) and keep
+    // asking, so the push-to-talk key and mic choice apply as soon as it's back (F7.4).
+    const load = (delay: number) =>
+      api
+        .settings()
+        .then((s) => alive && (setSettings(s), setReady(true)))
+        .catch(() => {
+          if (!alive) return;
+          setReady(true);
+          timer = window.setTimeout(() => load(Math.min(delay * 2, 10_000)), delay);
+        });
+    void load(1000);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, []);
 
   const micDeviceId = settings?.micDeviceId ?? null;
-  const ready = settings !== null;
   useEffect(() => {
     if (!ready) return;
     // The client owns a socket, mic and audio graph, so it must be created and disposed by an

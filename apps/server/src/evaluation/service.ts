@@ -39,6 +39,20 @@ export class EvaluationService {
     return this.jobs.get(interviewId) ?? { state: 'pending' };
   }
 
+  /** An evaluation is in flight (the interview can't be deleted meanwhile, F5.5). */
+  isRunning(interviewId: string): boolean {
+    return this.jobs.get(interviewId)?.state === 'running';
+  }
+
+  anyRunning(): boolean {
+    return [...this.jobs.values()].some((j) => j.state === 'running');
+  }
+
+  /** Drops a failed job's state once the interview is deleted. */
+  forget(interviewId: string): void {
+    if (!this.isRunning(interviewId)) this.jobs.delete(interviewId);
+  }
+
   /**
    * Starts the evaluation if the interview is waiting for one and nothing is running. A failed
    * job is only restarted by `retry` (the candidate's choice), never automatically.

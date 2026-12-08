@@ -1,14 +1,23 @@
 import type {
   AppSettings,
   CreateInterviewRequest,
+  DashboardResponse,
+  DataInfo,
   EvaluationStatus,
   HealthResponse,
+  HistoryItem,
   InterviewConfig,
   InterviewInfo,
+  MemoryItem,
+  MemoryItemPatch,
+  MemoryResponse,
   ReportResponse,
   Resume,
   ResumePatch,
   SettingsPatch,
+  SystemStatus,
+  TypeProgressResponse,
+  UsageResponse,
   WorkspaceTree,
 } from '@ip/shared';
 
@@ -57,6 +66,26 @@ export const api = {
   closeInterview: (id: string) =>
     request<InterviewInfo>('POST', `/interviews/${encodeURIComponent(id)}/close`),
 
+  // Phase 5: dashboard, progress, history, usage, data management.
+  dashboard: () => request<DashboardResponse>('GET', '/dashboard'),
+  progress: (type: string) => request<TypeProgressResponse>('GET', `/progress/${encodeURIComponent(type)}`),
+  history: () => request<HistoryItem[]>('GET', '/history'),
+  usage: () => request<UsageResponse>('GET', '/usage'),
+  deleteInterview: (id: string) => request<{ ok: true }>('DELETE', `/interviews/${encodeURIComponent(id)}`),
+  dataInfo: () => request<DataInfo>('GET', '/data'),
+  /** A plain link: the browser downloads the file. */
+  exportUrl: '/api/export',
+
+  // Phase 6: memory.
+  memory: () => request<MemoryResponse>('GET', '/memory'),
+  saveProfile: (md: string) => request<{ md: string; updatedAt: string }>('PUT', '/memory/profile', { md }),
+  updateMemoryItem: (id: string, patch: MemoryItemPatch) =>
+    request<MemoryItem>('PATCH', `/memory/items/${encodeURIComponent(id)}`, patch),
+  deleteMemoryItem: (id: string) =>
+    request<{ ok: true }>('DELETE', `/memory/items/${encodeURIComponent(id)}`),
+  memoryCatchUp: () => request<MemoryResponse>('POST', '/memory/catch-up'),
+  forgetEverything: (confirm: string) => request<MemoryResponse>('POST', '/memory/forget', { confirm }),
+
   resumes: () => request<Resume[]>('GET', '/resumes'),
   pasteResume: (text: string) => request<Resume>('POST', '/resumes', { text }),
   uploadResume: (file: File) =>
@@ -66,7 +95,14 @@ export const api = {
   updateResume: (id: string, p: ResumePatch) => request<Resume>('PATCH', `/resumes/${id}`, p),
   deleteResume: (id: string) => request<{ ok: true }>('DELETE', `/resumes/${id}`),
 
-  voiceSampleUrl: () => `/api/voice/sample?t=${Date.now()}`,
+  /** The saved voice, or a preview of `voice`/`speed` before saving (F7.2). */
+  voiceSampleUrl: (preview?: { voice: string; speed: number }) =>
+    preview
+      ? `/api/voice/sample?voice=${encodeURIComponent(preview.voice)}&speed=${preview.speed}`
+      : `/api/voice/sample?t=${Date.now()}`,
+  /** Prerequisite checks (F7.2/F7.3/F7.6); `refresh` skips the server's 1-minute cache. */
+  status: (refresh = false) => request<SystemStatus>('GET', `/status${refresh ? '?refresh=1' : ''}`),
+  deleteAllData: () => request<DataInfo>('POST', '/data/delete-all', { confirm: 'delete everything' }),
 
   workspace: {
     tree: (id: string) => request<WorkspaceTree>('GET', ws(id)),

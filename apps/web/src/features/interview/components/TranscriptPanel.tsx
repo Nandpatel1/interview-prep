@@ -59,7 +59,10 @@ function Line({
 }) {
   const you = role === 'candidate';
   return (
-    <li className="animate-slide-up">
+    <li
+      className="animate-slide-up"
+      data-testid={you ? 'candidate-turn' : live ? 'interviewer-live' : 'interviewer-turn'}
+    >
       <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider">
         <span className={you ? 'text-muted' : 'text-accent'}>{you ? 'You' : 'Interviewer'}</span>
         {interrupted && <span className="text-faint normal-case tracking-normal">· cut off</span>}

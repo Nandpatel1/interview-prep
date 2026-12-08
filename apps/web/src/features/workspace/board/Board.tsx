@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Check,
   ChevronDown,
@@ -89,7 +90,14 @@ function BoardCard({
     setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <li className="animate-slide-up overflow-hidden rounded-card border border-line bg-raised/50">
+    // Board item arrival (F7.1).
+    <motion.li
+      layout="position"
+      initial={{ opacity: 0, y: 10, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: 0.22, ease: 'easeOut' }}
+      className="overflow-hidden rounded-card border border-line bg-raised/50"
+    >
       <div className="flex items-center gap-2 py-1.5 pr-2 pl-2">
         <button
           onClick={onToggle}
@@ -145,6 +153,6 @@ function BoardCard({
           )}
         </div>
       )}
-    </li>
+    </motion.li>
   );
 }

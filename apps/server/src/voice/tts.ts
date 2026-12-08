@@ -10,6 +10,11 @@ export interface TtsEvents {
   onError: (err: Error) => void;
 }
 
+/** `model=…[&speed=…]` for Deepgram's /speak (REST and streaming). */
+export function speakQuery(voice: string, speed = 1): string {
+  return `model=${encodeURIComponent(voice)}${speed !== 1 ? `&speed=${speed}` : ''}`;
+}
+
 /**
  * Deepgram Aura-2 streaming TTS (F1.5). One warm socket per interview: opening one costs
  * ~1.3 s (F0.5), so we connect early (`warm()`) and reuse it. Each chunk is sent as
@@ -26,6 +31,8 @@ export class DeepgramTts {
     private readonly apiKey: string,
     private voice: string,
     private readonly events: TtsEvents,
+    /** Aura-2 speaking speed (0.7–1.5); 1 sends no parameter. */
+    private readonly speed = 1,
   ) {}
 
   setVoice(voice: string) {
@@ -83,7 +90,7 @@ export class DeepgramTts {
     if (this.ws && this.ready && this.ws.readyState <= WebSocket.OPEN) return this.ready;
     const ws = openDeepgramSocket(
       this.apiKey,
-      `/speak?model=${encodeURIComponent(this.voice)}&encoding=linear16&sample_rate=${TTS_SAMPLE_RATE}`,
+      `/speak?${speakQuery(this.voice, this.speed)}&encoding=linear16&sample_rate=${TTS_SAMPLE_RATE}`,
     );
     this.ws = ws;
     this.discarding = false;

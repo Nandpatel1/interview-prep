@@ -46,6 +46,8 @@ export interface InterviewSnapshot {
   seeded: { paths: string[]; seq: number } | null;
   /** Scoring of the finished interview (Phase 4). */
   evaluation: EvaluationStatus;
+  /** Deepgram failed (F7.4): voice output and/or input is down; cleared when it works again. */
+  voiceDown: { tts: boolean; stt: boolean };
 }
 
 export interface Notice {
@@ -92,6 +94,7 @@ export class InterviewClient {
     board: [],
     seeded: null,
     evaluation: { state: 'pending' },
+    voiceDown: { tts: false, stt: false },
   };
 
   constructor(
@@ -235,6 +238,7 @@ export class InterviewClient {
         this.set({ clock: { ...msg.clock, at: performance.now() } });
         break;
       case 'stt.partial':
+        if (this.snap.voiceDown.stt) this.set({ voiceDown: { ...this.snap.voiceDown, stt: false } });
         if (this.snap.phase === 'recording' || this.snap.phase === 'transcribing')
           this.set({ partial: msg.text });
         break;
@@ -282,6 +286,13 @@ export class InterviewClient {
         this.pendingMetrics.set(msg.metrics.replyId, msg.metrics);
         break;
       case 'error':
+        if (msg.code === 'tts_failed' || msg.code === 'stt_failed') {
+          const key = msg.code === 'tts_failed' ? 'tts' : 'stt';
+          const already = this.snap.voiceDown[key];
+          this.set({ voiceDown: { ...this.snap.voiceDown, [key]: true } });
+          if (key === 'stt' && this.snap.phase === 'transcribing') this.set({ phase: 'idle' });
+          if (already) break; // the banner already says so; don't toast every reply
+        }
         this.notify({
           tone: msg.code === 'bad_state' ? 'warning' : 'danger',
           title: msg.message,
@@ -296,6 +307,7 @@ export class InterviewClient {
     const f = decodeAudioFrame(buf);
     if (f.kind !== AUDIO_KIND_TTS) return;
     if (this.snap.phase === 'recording') return; // barge-in already happened
+    if (this.snap.voiceDown.tts) this.set({ voiceDown: { ...this.snap.voiceDown, tts: false } });
     if (!this.firstFrameAt.has(f.replyId)) this.firstFrameAt.set(f.replyId, performance.now());
     this.player.push(f.replyId, f.pcm);
   }

@@ -26,6 +26,10 @@
   --color-warning: #f5b84a;
   --color-danger: #ff6b6b;
 
+  /* Chart series (dataviz validator: dark mode on #12151c, all checks pass). */
+  --color-series-1: #6a8cf5;
+  --color-series-2: #e76624;
+
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
 

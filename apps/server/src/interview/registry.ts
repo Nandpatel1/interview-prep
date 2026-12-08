@@ -10,8 +10,10 @@ import { InterviewSession } from './session.js';
 import { buildSystemPrompt, usesResume } from './prompt.js';
 import { interviewTools, toolGuide, TOOL_SERVER } from './tools.js';
 import { InterviewWorkspace } from '../workspace/service.js';
+import { fakeConversation, fakeStt, fakeTts } from '../fake/providers.js';
 import type { EvaluationService } from '../evaluation/service.js';
 import { buildDebriefPrompt } from '../evaluation/debrief.js';
+import type { MemoryService } from '../memory/service.js';
 
 /** Sessions stay alive this long after the browser disconnects (reloads, network blips). */
 const IDLE_DISPOSE_MS = 10 * 60_000;
@@ -30,9 +32,11 @@ export class SessionRegistry {
     db: Database,
     private readonly oneShot: OneShot = runOneShot,
     private readonly evaluations?: EvaluationService,
+    private readonly memory?: MemoryService,
   ) {
     this.repos = makeRepos(db);
-    this.stt = new DeepgramStt(config.deepgramApiKey);
+    // Fake voice/Claude only for the end-to-end test (F7.7).
+    this.stt = config.fake?.voice ? fakeStt : new DeepgramStt(config.deepgramApiKey);
     // Evaluation finished/failed: tell the room if it's open.
     evaluations?.onChange((id, status) => this.sessions.get(id)?.session.refresh(status));
   }
@@ -78,8 +82,15 @@ export class SessionRegistry {
       usesResume(config.type) && config.resumeId
         ? this.repos.resumes.get(config.resumeId)?.condensedMd
         : undefined;
+    const brief = this.briefFor(interview);
+    const toolOpts = { memory: brief !== '' };
     // Built once per interview and never changed: the prompt cache depends on it (F2.5).
-    const systemPrompt = buildSystemPrompt({ config, toolGuide: toolGuide(config.type), resumeMd });
+    const systemPrompt = buildSystemPrompt({
+      config,
+      toolGuide: toolGuide(config.type, 'interview', toolOpts),
+      brief,
+      resumeMd,
+    });
     const apiKey = this.config.deepgramApiKey;
 
     const session = new InterviewSession({
@@ -88,14 +99,19 @@ export class SessionRegistry {
       stt: this.stt,
       oneShot: this.oneShot,
       evaluation: this.evaluations,
+      memory: this.memory,
       workspace: new InterviewWorkspace(this.config.dataDir, interviewId, this.repos),
       compactAtTokens: this.config.compactAtTokens,
       keyterms: config.tech ? config.tech.split(/[\s,/]+/).filter((w) => w.length > 1) : [],
       log: (m) => console.log(`  · [${interviewId}] ${m}`),
-      createTts: (events) => new DeepgramTts(apiKey, settings.voice, events),
+      createTts: (events) =>
+        this.config.fake?.voice
+          ? fakeTts(events)
+          : new DeepgramTts(apiKey, settings.voice, events, settings.voiceSpeed),
       createConversation: (events, { resume, tools, phase }) => {
-        const t = interviewTools(config.type, tools, phase);
+        const t = interviewTools(config.type, tools, phase, toolOpts);
         const debrief = phase === 'debrief';
+        if (this.config.fake?.claude) return fakeConversation(events);
         return new ClaudeConversation(
           {
             systemPrompt: debrief ? this.debriefPrompt(interviewId) : systemPrompt,
@@ -112,6 +128,44 @@ export class SessionRegistry {
     });
     this.sessions.set(interviewId, { session });
     return session;
+  }
+
+  /**
+   * The memory brief (F6.4), built the first time the room opens before the interview starts and
+   * stored, so a restart rebuilds the same prompt. Interviews already underway or finished when
+   * memory arrived keep running without one.
+   */
+  private briefFor(interview: {
+    id: string;
+    status: string;
+    briefMd: string | null;
+    config: InterviewConfig;
+  }): string {
+    if (interview.briefMd !== null) return interview.briefMd;
+    if (interview.config.playground) return '';
+    const brief =
+      interview.status === 'setup' && this.memory ? this.memory.briefFor(interview.id, interview.config) : '';
+    this.repos.interviews.setBrief(interview.id, brief);
+    return brief;
+  }
+
+  /** A browser is connected to this interview's room right now. */
+  isAttached(interviewId: string): boolean {
+    return this.sessions.get(interviewId)?.session.attached ?? false;
+  }
+
+  /** Any room is open in a browser right now (blocks "Delete all data", F7.2). */
+  anyAttached(): boolean {
+    return [...this.sessions.values()].some((e) => e.session.attached);
+  }
+
+  /** Disposes the interview's session, if any (before deleting the interview, F5.5). */
+  drop(interviewId: string): void {
+    const entry = this.sessions.get(interviewId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    entry.session.dispose();
+    this.sessions.delete(interviewId);
   }
 
   /** Call when a client disconnects: dispose the session later if nobody comes back. */

@@ -110,12 +110,12 @@ Read `architecture.md` §5 first.
 
 | ID | Functionality | Status | Notes |
 |---|---|---|---|
-| F6.1 | Memory data model | ⬜ | |
-| F6.2 | Digest & memory writer | ⬜ | |
-| F6.3 | Consolidation (keep vs forget) | ⬜ | |
-| F6.4 | Pre-interview brief | ⬜ | |
-| F6.5 | `recall_memory` tool | ⬜ | |
-| F6.6 | Memory viewer | ⬜ | |
-| F6.7 | Memory quality check | ⬜ | |
+| F6.1 | Memory data model | ✅ | Migration `007_memory.sql`: `memory_items.dimension` (rubric dimension, for resolving) + `last_interview_id` (no double-counting), `fts_items` (FTS5 over item text, synced by triggers), `digests.debrief_md`, `interviews.brief_md` + `forgotten`. Repo `db/repos/memory.ts`; shared `MemoryItem` / `MEMORY_KINDS` |
+| F6.2 | Digest & memory writer | ✅ | `memory/writer.ts`: Haiku, one JSON reply (digest ≤ 120 words, normalised questions, ≤ 10 items), zod-validated, bad items dropped one by one, retried once. Sees the scorecard, the transcript (≤ 6k tokens) and the active items for the type, so a repeat reuses the same wording. Runs in `MemoryService` (serial background queue) after the evaluation and again after discussion takeaways; digest indexed in `fts_memory` |
+| F6.3 | Consolidation (keep vs forget) | ✅ | `memory/consolidate.ts`: exact repeats merge without a model; other candidates from `fts_items` (same kind, overlapping types) are judged by Haiku in one call. Merge = evidence +1, importance +1 (max 5), reactivates. A weakness whose dimension scores ≥ 4 is resolved (and the same evaluation can't reactivate it). Forget: importance ≤ 2, not pinned, unseen 60 days or 8 interviews → archived. DB writes in one transaction after all model calls. Profile rewrite (`memory/profile.ts`) ≤ 120 words asked, 500 tokens hard cap |
+| F6.4 | Pre-interview brief | ✅ | `memory/brief.ts`: lead line (probe weak spots naturally, don't repeat, never mention memory) + profile + ~10 items ranked importance × recency (+ pinned) + past questions of the type (last 10 interviews) + last score and main improvement; ≤ 600 tokens, trimmed lowest-ranked first. Built once when the room first opens, stored in `interviews.brief_md` (cache-stable after restarts); shown on the report under "What the interviewer remembered" |
+| F6.5 | `recall_memory` tool | ✅ | BM25 over digests, takeaways and transcript chunks; excludes the current, playground and forgotten interviews; ≤ 2 hits per interview, top 3, ≤ 300 tokens. Offered only when the interview has a brief. Each call logged as a system turn with its size |
+| F6.6 | Memory viewer | ✅ | `/memory`: how-it-works copy, editable profile, items grouped by kind with In use / Resolved / Faded tabs + type filter, pin / edit / resolve / restore / delete, "add missing interviews" catch-up, "Forget everything" (typed phrase). Dashboard weak areas now come from remembered weak spots (evaluations as fallback) |
+| F6.7 | Memory quality check | ✅ | Scripted: `memory.test.ts` (fake Haiku) and `npm run check:memory -w apps/server` (real Haiku: brief 446–552 tokens, cache gap merged to one item seen 3×, past questions listed, resolved gap absent). Text smoke run with that memory: Opus chose a new question (payments system), said "we'll come back to the cache". **Your voice run** of a second interview of the same type is pending |
 
-**Implemented: 0 / 7** · **Next up:** F6.1
+**Implemented: 7 / 7** · **Next up:** your voice run of two interviews of the same type (F6.7 manual check), then Phase 7

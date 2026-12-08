@@ -33,6 +33,7 @@ export interface SessionClient {
 }
 
 type Conversation = Pick<ClaudeConversation, 'start' | 'send' | 'interrupt' | 'close'>;
+type SendOpts = { system?: boolean; stop?: number | null; final?: number; retry?: boolean };
 
 export interface SessionDeps {
   interviewId: string;
@@ -59,6 +60,11 @@ export interface SessionDeps {
   workspace?: InterviewWorkspace;
   /** Haiku calls (compaction notes). Without it, compaction is off. */
   oneShot?: OneShot;
+  /** Memory (Phase 6): recall for the interviewer, and writing the discussion into memory. */
+  memory?: {
+    recall(interviewId: string, query: string): { text: string; hits: number; tokens: number };
+    afterDiscussion(interviewId: string): void;
+  };
   /** Extra STT keyterms for this interview (e.g. the chosen technology). */
   keyterms?: string[];
   /** Context size (tokens) that triggers compaction between turns (F2.10). */
@@ -143,6 +149,10 @@ export class InterviewSession {
   private ending: { reason: EndReason; afterReply: number; timer?: NodeJS.Timeout } | null = null;
   private hardStopTimer: NodeJS.Timeout | undefined;
   private pausedAt: number | null = null;
+  /** The last message sent to Claude, so it can be re-sent after a usage-limit pause (F7.4). */
+  private lastSent: { text: string; opts: SendOpts; notes: string[]; preamble: string | null } | null = null;
+  /** Set when Claude's usage limit paused the interview: re-sent on resume. */
+  private retryOnResume: { text: string; opts: SendOpts } | null = null;
   private pendingNotes: string[] = [];
   /** Compaction: running job, and the preamble to put before the next message. */
   private compacting: Promise<void> | null = null;
@@ -201,6 +211,7 @@ export class InterviewSession {
           readWorkspace: (paths) => this.readWorkspace(paths),
           seedWorkspace: (files) => this.seedWorkspace(files),
           endDiscussion: () => this.onEndTool('interviewer'),
+          recallMemory: (query) => this.recallMemory(query),
         },
         phase,
       },
@@ -278,13 +289,31 @@ export class InterviewSession {
     this.transition('paused');
   }
 
-  resume(): void {
+  async resume(): Promise<void> {
     if (this.row.status !== 'paused') return this.badState('The interview is not paused.');
     if (this.pausedAt !== null && this.now() - this.pausedAt >= LONG_PAUSE_MS)
       this.pendingNotes.push('(resumed after a break)');
     this.pausedAt = null;
     this.transition('live');
     this.startClock();
+    // F7.4: Claude's usage limit cut the last reply; ask again now that the candidate is back.
+    const retry = this.retryOnResume;
+    this.retryOnResume = null;
+    if (retry) await this.sendToInterviewer(retry.text, { ...retry.opts, retry: true });
+  }
+
+  /** Claude's usage limit was hit mid-interview: stop the clock and keep the message to re-send. */
+  private pauseForUsageLimit(): void {
+    const last = this.lastSent;
+    if (!last) return;
+    this.retryOnResume = { text: last.text, opts: last.opts };
+    // Put back what that message carried, so the re-send says the same thing.
+    this.pendingNotes.unshift(...last.notes);
+    if (last.preamble && !this.preamble) this.preamble = last.preamble;
+    this.pttCancel();
+    this.stopClock();
+    this.pausedAt = this.now();
+    this.transition('paused');
   }
 
   /** "End interview" button (after the confirm dialog). */
@@ -428,7 +457,10 @@ export class InterviewSession {
       const previous = repos.interviews.get(interviewId)?.debriefMd ?? null;
       const { text, usage } = await writeTakeaways(oneShot, previous, turns);
       repos.usage.record({ interviewId, ...usage, purpose: 'background' });
-      if (text.trim()) repos.interviews.setDebriefTakeaways(interviewId, text.trim());
+      if (text.trim()) {
+        repos.interviews.setDebriefTakeaways(interviewId, text.trim());
+        this.deps.memory?.afterDiscussion(interviewId);
+      }
       this.log('takeaways saved');
     } catch (err) {
       this.log(`takeaways failed: ${(err as Error).message}`);
@@ -612,6 +644,23 @@ export class InterviewSession {
     return r.text;
   }
 
+  /** F6.5: past-interview snippets; each call is logged with its size (token audit). */
+  private recallMemory(query: string): string {
+    const memory = this.deps.memory;
+    if (!memory) return 'Nothing relevant from past interviews.';
+    const r = memory.recall(this.deps.interviewId, query);
+    const note = `(recall_memory "${query.replace(/\s+/g, ' ').slice(0, 80)}": ${r.hits} results · ~${r.tokens} tokens)`;
+    this.deps.repos.turns.add({
+      interviewId: this.deps.interviewId,
+      role: 'system',
+      text: note,
+      phase: this.phase,
+      startedAt: new Date(this.now()).toISOString(),
+    });
+    this.log(note);
+    return r.text;
+  }
+
   private seedWorkspace(files: { path: string; content: string }[]): string {
     const ws = this.deps.workspace;
     if (!ws) return 'There is no workspace in this interview.';
@@ -670,10 +719,7 @@ export class InterviewSession {
    * Everything the interviewer receives goes through here: clock tag, pacing notes, the
    * compaction preamble, and the one-reply-at-a-time rule.
    */
-  private async sendToInterviewer(
-    text: string,
-    opts: { system?: boolean; stop?: number | null; final?: number } = {},
-  ): Promise<void> {
+  private async sendToInterviewer(text: string, opts: SendOpts = {}): Promise<void> {
     // Only one reply in flight: wait for an interrupted one to wind down first.
     const prev = this.reply;
     if (prev && !prev.textDone) {
@@ -696,7 +742,8 @@ export class InterviewSession {
       if (nudge) notes.push(nudge);
     }
     const now = new Date(this.now()).toISOString();
-    for (const n of opts.system ? [text, ...notes] : notes) {
+    // A re-send (after a usage-limit pause) already logged its system text the first time.
+    for (const n of opts.system && !opts.retry ? [text, ...notes] : notes) {
       this.deps.repos.turns.add({
         interviewId: this.deps.interviewId,
         role: 'system',
@@ -710,10 +757,13 @@ export class InterviewSession {
 
     // No clock in the discussion (F4.5).
     let message = `${debrief ? '' : `${this.clock.tag()} `}${text}${notes.length ? `\n${notes.join('\n')}` : ''}`;
-    if (this.preamble) {
-      message = `${this.preamble}\n\n${message}`;
+    const preamble = this.preamble;
+    if (preamble) {
+      message = `${preamble}\n\n${message}`;
       this.preamble = null;
     }
+    const { retry: _r, ...plain } = opts;
+    this.lastSent = { text, opts: plain, notes, preamble };
 
     let resolve!: () => void;
     const done = new Promise<void>((r) => (resolve = r));
@@ -814,7 +864,15 @@ export class InterviewSession {
     const { repos, interviewId } = this.deps;
     if (usage) repos.usage.record({ interviewId, ...usage, purpose: this.phase });
     if (failure && !r.interrupted && !r.closed) {
-      this.send({ type: 'error', code: failure.code, message: failure.message });
+      const pause = failure.code === 'claude_usage_limit' && this.row.status === 'live' && !this.ending;
+      this.send({
+        type: 'error',
+        code: failure.code,
+        message: pause
+          ? "You've hit your Claude usage limit, so the interview is paused and the clock stopped. Resume when your limit resets; your last answer will be sent again."
+          : failure.message,
+      });
+      if (pause) this.pauseForUsageLimit();
     }
     if (!r.speechDone && !this.tts.hasPending(r.id)) this.finishSpeech(r);
     else this.saveReply(r); // already cut off; otherwise saved once the audio drains

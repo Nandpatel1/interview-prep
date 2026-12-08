@@ -13,6 +13,14 @@ import type { SessionRegistry } from './interview/registry.js';
 import type { OneShot } from './claude/oneshot.js';
 import type { EvaluationService } from './evaluation/service.js';
 import { reportRoutes } from './routes/report.js';
+import { dashboardRoutes } from './routes/dashboard.js';
+import { dataRoutes } from './routes/data.js';
+import type { WeakAreaSource } from './stats/weakAreas.js';
+import type { MemoryService } from './memory/service.js';
+import { memoryRoutes } from './routes/memory.js';
+import { systemRoutes } from './routes/system.js';
+import { micTestRoutes } from './routes/micTest.js';
+import type { SystemChecks } from './system/checks.js';
 
 export interface AppDeps {
   config: Config;
@@ -23,6 +31,12 @@ export interface AppDeps {
   oneShot?: OneShot;
   /** Scoring of finished interviews (Phase 4). */
   evaluations?: EvaluationService;
+  /** Dashboard weak areas (F5.4); default: memory items, else recent evaluations. */
+  weakAreas?: WeakAreaSource;
+  /** Memory writing and catch-up (Phase 6). */
+  memory?: MemoryService;
+  /** Prerequisite checks (Deepgram key, Claude login); injectable for tests. */
+  checks?: SystemChecks;
 }
 
 export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
@@ -38,7 +52,12 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
   await app.register(voiceRoutes(deps), { prefix: '/api' });
   await app.register(workspaceRoutes(deps), { prefix: '/api' });
   await app.register(reportRoutes(deps), { prefix: '/api' });
+  await app.register(dashboardRoutes(deps), { prefix: '/api' });
+  await app.register(dataRoutes(deps), { prefix: '/api' });
+  await app.register(memoryRoutes(deps), { prefix: '/api' });
+  await app.register(systemRoutes(deps), { prefix: '/api' });
   app.addHook('onClose', async () => deps.sessions?.disposeAll());
   await app.register(wsRoutes(deps));
+  await app.register(micTestRoutes(deps));
   return app;
 }

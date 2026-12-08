@@ -127,3 +127,10 @@ export function decodeAudioFrame(buf: ArrayBuffer): {
     pcm: buf.slice(AUDIO_FRAME_HEADER),
   };
 }
+
+/** `/ws/mic-test` (F7.3): live captions while testing the mic before an interview. */
+export type MicTestServerMessage =
+  | { type: 'ready' }
+  | { type: 'partial'; text: string }
+  | { type: 'final'; text: string }
+  | { type: 'error'; message: string };

@@ -263,6 +263,25 @@ describe('InterviewSession', () => {
     expect(s.sent.find((m) => m.type === 'error')).toMatchObject({ code: 'claude_usage_limit' });
   });
 
+  it('pauses on the usage limit and re-sends the cut-off answer on resume (F7.4)', async () => {
+    await s.begin();
+    s.advance(2 * MIN);
+    await s.session.textAnswer('I would shard by user id.');
+    const first = s.claude().sent.at(-1);
+    s.claude().events.onTurnEnd({ usage: null, failure: { code: 'claude_usage_limit', message: 'limit' } });
+    await tick();
+    expect(s.session.status).toBe('paused');
+    expect(s.sent.find((m) => m.type === 'error')).toMatchObject({
+      message: expect.stringMatching(/paused/),
+    });
+    s.advance(60 * MIN); // the limit resets; paused time doesn't count
+    await s.session.resume();
+    expect(s.session.status).toBe('live');
+    expect(s.claude().sent.at(-1)).toBe(`${first}\n(resumed after a break)`);
+    // The candidate's answer is logged once, not twice.
+    expect(s.repos.turns.log('iv1').filter((t) => t.text === 'I would shard by user id.')).toHaveLength(1);
+  });
+
   describe('clock (F2.6)', () => {
     it('adds the 80% and 100% notes once each, and pauses with the interview', async () => {
       await s.begin();

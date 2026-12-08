@@ -4,6 +4,7 @@ import type { AppDeps } from '../app.js';
 import { repos as makeRepos } from '../db/repos/index.js';
 import { toInfo } from '../db/repos/interviews.js';
 import { canTransition } from '../interview/state.js';
+import { usageFor } from '../stats/usage.js';
 
 type P = { Params: { id: string } };
 
@@ -47,6 +48,8 @@ export const reportRoutes =
               : log.filter(isQuestion).length,
           hints: log.filter((t) => t.role === 'system' && t.text === '(hint given)').length,
         },
+        usage: usageFor(db, id),
+        brief: row.briefMd,
       };
     });
 
