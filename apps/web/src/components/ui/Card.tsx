@@ -4,12 +4,18 @@ import { cn } from '@/lib/cn';
 export function Card({
   className,
   interactive,
+  padding = 'p-6',
   ...rest
-}: HTMLAttributes<HTMLDivElement> & { interactive?: boolean }) {
+}: HTMLAttributes<HTMLDivElement> & {
+  interactive?: boolean;
+  /** Padding classes; replaces the default (`cn` doesn't merge conflicting classes). */
+  padding?: string;
+}) {
   return (
     <div
       className={cn(
-        'rounded-card border border-line bg-panel p-6 shadow-raised',
+        'rounded-card border border-line bg-panel shadow-raised',
+        padding,
         interactive && 'transition-colors duration-150 hover:border-line-strong hover:bg-raised',
         className,
       )}

@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { decodeAudioFrame, type InterviewConfig, type ServerMessage } from '@ip/shared';
+import {
+  decodeAudioFrame,
+  type EvaluationReport,
+  type EvaluationStatus,
+  type InterviewConfig,
+  type ServerMessage,
+} from '@ip/shared';
 import { configure } from '../db/index.js';
 import { migrate } from '../db/migrate.js';
 import { repos as makeRepos, type Repos } from '../db/repos/index.js';
@@ -23,6 +29,7 @@ interface FakeConversation {
   events: ConversationEvents;
   tools: InterviewToolHandlers;
   resume: string | null;
+  phase: 'interview' | 'debrief';
   sent: string[];
   closed: boolean;
 }
@@ -35,6 +42,8 @@ function setup(
     compactAt?: number;
     /** Data dir for a real workspace (Phase 3 tests). */
     dataDir?: string;
+    /** Fake evaluation service (Phase 4 tests). */
+    evaluation?: { status(id: string): EvaluationStatus; ensure(id: string): EvaluationStatus };
   } = {},
 ) {
   const db = new Database(':memory:');
@@ -59,6 +68,7 @@ function setup(
     repos,
     now: () => now,
     oneShot: opts.oneShot,
+    evaluation: opts.evaluation,
     compactAtTokens: opts.compactAt,
     workspace: opts.dataDir ? new InterviewWorkspace(opts.dataDir, 'iv1', repos) : undefined,
     stt: {
@@ -87,8 +97,8 @@ function setup(
         hasPending: (id) => pending.includes(id),
       };
     },
-    createConversation: (events, { resume, tools }) => {
-      const c: FakeConversation = { events, tools, resume, sent: [], closed: false };
+    createConversation: (events, { resume, tools, phase }) => {
+      const c: FakeConversation = { events, tools, resume, phase, sent: [], closed: false };
       convs.push(c);
       return {
         start() {},
@@ -439,5 +449,160 @@ describe('board & workspace (Phase 3)', () => {
     expect(s.claude().tools.seedWorkspace([{ path: '../x', content: '' }])).toMatch(/^Not seeded:/);
     // Seeded content counts as seen: nothing to send back.
     expect(s.claude().tools.readWorkspace()).toContain('Unchanged since you last looked: PROBLEM.md');
+  });
+});
+
+describe('after the interview (Phase 4)', () => {
+  const REPORT: EvaluationReport = {
+    overall: 68,
+    hireSignal: 'lean_yes',
+    summary: 'Solid design, thin on failure handling.',
+    dimensions: [
+      { name: 'object modelling', score: 3, evidence: 'Spot/Lot split', advice: 'Name the invariants.' },
+    ],
+    questions: [],
+    strengths: ['Clear structure'],
+    improvements: ['Discuss concurrency'],
+    studyTopics: ['Locking'],
+  };
+
+  /** An interview that ended and got scored, with a fake evaluation service. */
+  async function scored(oneShot?: OneShot) {
+    const ensured: string[] = [];
+    let status: EvaluationStatus = { state: 'pending' };
+    const s = setup({
+      oneShot,
+      evaluation: {
+        status: () => status,
+        ensure: (id) => {
+          ensured.push(id);
+          return (status = { state: 'running', startedAt: 'now' });
+        },
+      },
+    });
+    await s.begin();
+    await s.session.textAnswer('A ParkingLot owns Floors, each Floor owns Spots.');
+    s.claude().events.onTextDelta('Okay, thanks. Feedback comes next.');
+    s.claude().tools.endInterview('interviewer');
+    s.claude().events.onTurnEnd({ usage: USAGE, failure: null });
+    s.drainTts();
+    expect(s.session.status).toBe('evaluating');
+    expect(ensured).toEqual(['iv1']); // F4.1: evaluation starts by itself
+    // The evaluator saves the report and moves the interview on; the room is told.
+    s.repos.evaluations.save('iv1', REPORT);
+    s.repos.interviews.setStatus('iv1', 'report');
+    status = { state: 'done', overall: 68, hireSignal: 'lean_yes', summary: REPORT.summary };
+    s.session.refresh(status);
+    return { s, ensured };
+  }
+
+  it('starts the evaluation when the interview ends and reports progress to the room', async () => {
+    const { s } = await scored();
+    expect(s.sent.filter((m) => m.type === 'evaluation').at(-1)).toMatchObject({
+      evaluation: { state: 'done', overall: 68 },
+    });
+    expect(s.statuses().slice(-2)).toEqual(['evaluating', 'report']);
+    expect(s.session.status).toBe('report');
+    // Reconnecting gets the evaluation in session.ready.
+    const ready: ServerMessage[] = [];
+    s.session.attach({ send: (m) => ready.push(m), sendBinary() {} });
+    expect(ready[0]).toMatchObject({ type: 'session.ready', evaluation: { state: 'done' } });
+  });
+
+  it('runs the discussion in its own session: no clock, debrief turns, mentor opens first', async () => {
+    const { s } = await scored();
+    const before = s.convs.length;
+    await s.session.startDebrief();
+    expect(s.session.status).toBe('debrief');
+    expect(s.convs.length).toBe(before + 1);
+    expect(s.claude()).toMatchObject({ phase: 'debrief', resume: null });
+    expect(s.claude().sent[0]).toBe('(the candidate opened the post-interview discussion)'); // no clock tag
+    // The room is reset to the (empty) discussion transcript.
+    expect(s.sent.filter((m) => m.type === 'session.ready').at(-1)).toMatchObject({ transcript: [] });
+    s.reply('You scored 68. The design was solid; failure handling was thin. Where shall we start?');
+    await s.session.textAnswer('How should I have handled concurrency?');
+    expect(s.claude().sent.at(-1)).toBe('How should I have handled concurrency?');
+    s.claude().tools.showOnBoard({
+      kind: 'code',
+      title: 'Lock per floor',
+      content: 'synchronized (floor) {}',
+    });
+    s.reply('Lock per floor, not per lot. I put a sketch on the board.');
+
+    expect(s.repos.turns.transcript('iv1', 'debrief').map((t) => t.role)).toEqual([
+      'interviewer',
+      'candidate',
+      'interviewer',
+    ]);
+    expect(s.repos.turns.transcript('iv1', 'interview').length).toBe(3); // untouched
+    expect(s.repos.board.list('iv1', 'debrief').map((b) => b.title)).toEqual(['Lock per floor']);
+    // Usage is booked to the discussion.
+    const purposes = s.repos.usage.totals('iv1');
+    expect(purposes.output).toBeGreaterThan(0);
+  });
+
+  it('ends by voice (end_discussion after the closing line) and writes takeaways', async () => {
+    const calls: string[] = [];
+    const oneShot: OneShot = async ({ prompt }) => {
+      calls.push(prompt);
+      return { text: '- You asked about concurrency: lock per floor.', usage: USAGE };
+    };
+    const { s } = await scored(oneShot);
+    await s.session.startDebrief();
+    s.reply('You scored 68. Where shall we start?');
+    await s.session.textAnswer("That's all, thanks!");
+    s.claude().events.onTextDelta('Good luck. Practise locking first.');
+    s.claude().tools.endDiscussion();
+    s.claude().events.onTurnEnd({ usage: USAGE, failure: null });
+    expect(s.session.status).toBe('debrief'); // still speaking the goodbye
+    s.drainTts();
+    expect(s.session.status).toBe('closed');
+    expect(s.claude().closed).toBe(true);
+    await tick();
+    await tick();
+    expect(calls[0]).toContain("Candidate: That's all, thanks!");
+    expect(calls[0]).toContain('Mentor: Good luck. Practise locking first.');
+    expect(s.repos.interviews.get('iv1')?.debriefMd).toBe('- You asked about concurrency: lock per floor.');
+  });
+
+  it('finishes the goodbye even if the CLI never confirms the turn after end_discussion', async () => {
+    const { s } = await scored(async () => ({ text: '- notes', usage: USAGE }));
+    await s.session.startDebrief();
+    s.reply('You scored 68. Where shall we start?');
+    await s.session.textAnswer("That's all, thanks!");
+    s.claude().events.onTextDelta('Good luck. Practise locking first.');
+    s.claude().tools.endDiscussion();
+    // No onTurnEnd: the interrupt after the tool result can swallow the turn result.
+    await new Promise((r) => setTimeout(r, 150));
+    s.drainTts();
+    expect(s.session.status).toBe('closed');
+    expect(s.repos.turns.transcript('iv1', 'debrief').at(-1)?.text).toBe(
+      'Good luck. Practise locking first.',
+    );
+  });
+
+  it('End discussion button stops at once; the discussion can be reopened and resumes its session', async () => {
+    const { s } = await scored();
+    await s.session.startDebrief();
+    s.claude().events.onSessionId('debrief-sdk-1');
+    s.reply('You scored 68. Where shall we start?');
+    s.session.endDebrief();
+    expect(s.session.status).toBe('closed');
+    expect(s.repos.interviews.get('iv1')).toMatchObject({ debriefSessionId: 'debrief-sdk-1' });
+    // Talking is refused once closed.
+    await s.session.textAnswer('one more thing');
+    expect(s.sent.at(-1)).toMatchObject({ code: 'bad_state' });
+
+    await s.session.startDebrief();
+    expect(s.session.status).toBe('debrief');
+    expect(s.claude()).toMatchObject({ phase: 'debrief', resume: 'debrief-sdk-1' });
+    expect(s.claude().sent[0]).toBe('(the candidate came back to the discussion)');
+  });
+
+  it('refuses the discussion before the report exists', async () => {
+    const s = setup();
+    await s.session.startDebrief();
+    expect(s.sent.at(-1)).toMatchObject({ code: 'bad_state' });
+    expect(s.session.status).toBe('setup');
   });
 });

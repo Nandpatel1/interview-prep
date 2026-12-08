@@ -122,3 +122,51 @@ export interface WorkspaceTree {
   dirs: string[];
   readOnly: boolean;
 }
+
+// ---- evaluation (Phase 4) -------------------------------------------------------------------
+
+export const HIRE_SIGNALS = ['strong_no', 'no', 'lean_no', 'lean_yes', 'yes', 'strong_yes'] as const;
+export type HireSignal = (typeof HIRE_SIGNALS)[number];
+
+/** One rubric dimension (F4.2). `score` is 1–5, or null when the interview never touched it. */
+export interface DimensionScore {
+  name: string;
+  score: number | null;
+  evidence: string;
+  advice: string;
+}
+
+export interface QuestionReview {
+  question: string;
+  /** 1–5, or null when the candidate didn't get to answer it. */
+  answerQuality: number | null;
+  notes: string;
+  idealAnswerSketch: string;
+}
+
+/** The evaluator's verdict, stored in `evaluations.report_json`. */
+export interface EvaluationReport {
+  overall: number;
+  hireSignal: HireSignal | null;
+  summary: string;
+  dimensions: DimensionScore[];
+  questions: QuestionReview[];
+  strengths: string[];
+  improvements: string[];
+  studyTopics: string[];
+  /** Too little happened to score (or a practice room): there are no real numbers. */
+  insufficient?: boolean;
+}
+
+/** Where the evaluation of a finished interview stands (F4.1). */
+export type EvaluationStatus =
+  | { state: 'pending' }
+  | { state: 'running'; startedAt: string }
+  | { state: 'failed'; message: string }
+  | {
+      state: 'done';
+      overall: number;
+      hireSignal: HireSignal | null;
+      summary: string;
+      insufficient?: boolean;
+    };

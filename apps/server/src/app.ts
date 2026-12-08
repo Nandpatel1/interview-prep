@@ -11,6 +11,8 @@ import { voiceRoutes } from './routes/voice.js';
 import { workspaceRoutes } from './routes/workspace.js';
 import type { SessionRegistry } from './interview/registry.js';
 import type { OneShot } from './claude/oneshot.js';
+import type { EvaluationService } from './evaluation/service.js';
+import { reportRoutes } from './routes/report.js';
 
 export interface AppDeps {
   config: Config;
@@ -19,6 +21,8 @@ export interface AppDeps {
   sessions?: SessionRegistry;
   /** Haiku calls (resume condensing); injectable for tests. */
   oneShot?: OneShot;
+  /** Scoring of finished interviews (Phase 4). */
+  evaluations?: EvaluationService;
 }
 
 export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
@@ -33,6 +37,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
   await app.register(resumeRoutes(deps), { prefix: '/api' });
   await app.register(voiceRoutes(deps), { prefix: '/api' });
   await app.register(workspaceRoutes(deps), { prefix: '/api' });
+  await app.register(reportRoutes(deps), { prefix: '/api' });
   app.addHook('onClose', async () => deps.sessions?.disposeAll());
   await app.register(wsRoutes(deps));
   return app;

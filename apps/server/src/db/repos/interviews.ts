@@ -6,6 +6,8 @@ export interface InterviewRow extends InterviewInfo {
   sdkSessionId: string | null;
   compactionMd: string | null;
   elapsedMs: number;
+  debriefSessionId: string | null;
+  debriefMd: string | null;
 }
 
 interface Raw {
@@ -20,6 +22,8 @@ interface Raw {
   sdk_session_id: string | null;
   compaction_md: string | null;
   elapsed_ms: number;
+  debrief_session_id: string | null;
+  debrief_md: string | null;
 }
 
 const toRow = (r: Raw): InterviewRow => {
@@ -36,6 +40,8 @@ const toRow = (r: Raw): InterviewRow => {
     sdkSessionId: r.sdk_session_id,
     compactionMd: r.compaction_md,
     elapsedMs: r.elapsed_ms,
+    debriefSessionId: r.debrief_session_id,
+    debriefMd: r.debrief_md,
   };
 };
 
@@ -100,6 +106,20 @@ export function interviewsRepo(db: Database) {
     },
     setSdkSession(id: string, sessionId: string): void {
       db.prepare('UPDATE interviews SET sdk_session_id = ? WHERE id = ?').run(sessionId, id);
+    },
+    setDebriefSession(id: string, sessionId: string): void {
+      db.prepare('UPDATE interviews SET debrief_session_id = ? WHERE id = ?').run(sessionId, id);
+    },
+    /** Saves the takeaways (F4.6) and keeps them searchable for memory recall (Phase 6). */
+    setDebriefTakeaways(id: string, md: string): void {
+      db.transaction(() => {
+        db.prepare('UPDATE interviews SET debrief_md = ? WHERE id = ?').run(md, id);
+        db.prepare(`DELETE FROM fts_memory WHERE interview_id = ? AND source = 'debrief'`).run(id);
+        db.prepare(`INSERT INTO fts_memory (interview_id, source, text) VALUES (?, 'debrief', ?)`).run(
+          id,
+          md,
+        );
+      })();
     },
     setCompaction(id: string, md: string): void {
       db.prepare('UPDATE interviews SET compaction_md = ? WHERE id = ?').run(md, id);

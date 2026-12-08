@@ -15,6 +15,8 @@ const ClientMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tts.stop') }),
   z.object({ type: z.literal('text.answer'), text: z.string().min(1).max(8000) }),
   z.object({ type: z.literal('workspace.share') }),
+  z.object({ type: z.literal('debrief.start') }),
+  z.object({ type: z.literal('debrief.end') }),
 ]);
 
 /** Interview socket (architecture §8): `/ws?interviewId=<id>`. */
@@ -73,6 +75,10 @@ export const wsRoutes =
             return run(session.textAnswer(msg.text));
           case 'workspace.share':
             return run(session.share());
+          case 'debrief.start':
+            return run(session.startDebrief());
+          case 'debrief.end':
+            return run(session.endDebrief());
         }
       });
       socket.on('close', () => {

@@ -244,7 +244,7 @@ export default function Setup() {
 
         {step === 3 && (
           <div className="grid max-w-2xl gap-6">
-            <Card className="p-5">
+            <Card padding="p-5">
               <p className="text-xs font-medium uppercase tracking-wider text-faint">Summary</p>
               <p className="mt-2 text-lg font-semibold tracking-tight">
                 {TYPE_INFO[draft.type].label}

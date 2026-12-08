@@ -5,7 +5,8 @@ import DevUi from '@/routes/DevUi';
 import InterviewRoom from '@/routes/InterviewRoom';
 import NotFound from '@/routes/NotFound';
 import Setup from '@/routes/Setup';
-import { History, Memory, Report, Settings } from '@/routes/pages';
+import Report from '@/routes/Report';
+import { History, Memory, Settings } from '@/routes/pages';
 
 export const router = createBrowserRouter([
   // Focus mode: no sidebar.

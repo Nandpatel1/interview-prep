@@ -17,6 +17,7 @@ const EMPTY: InterviewSnapshot = {
   clock: null,
   board: [],
   seeded: null,
+  evaluation: { state: 'pending' },
 };
 const noop = () => () => {};
 

@@ -1,4 +1,4 @@
-import { Brain, FileText, History as HistoryIcon, Settings as SettingsIcon } from 'lucide-react';
+import { Brain, History as HistoryIcon, Settings as SettingsIcon } from 'lucide-react';
 import { PlaceholderPage } from './Placeholder';
 
 export function History() {
@@ -36,19 +36,6 @@ export function Settings() {
       emptyTitle="Settings come later"
       emptyText="Defaults are in place: Opus 5.5 at medium effort, 30-minute interviews, ⌥ Space to talk."
       phase={7}
-    />
-  );
-}
-
-export function Report() {
-  return (
-    <PlaceholderPage
-      title="Report"
-      description="Score and detailed feedback."
-      icon={<FileText size={24} />}
-      emptyTitle="Reports are generated after an interview"
-      emptyText="You'll see an overall score, per-dimension feedback and what to practise next."
-      phase={4}
     />
   );
 }

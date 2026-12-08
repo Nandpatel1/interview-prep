@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import {
   ArrowLeft,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Keyboard,
+  MessagesSquare,
   Pause,
   Play,
   SendHorizontal,
@@ -37,22 +37,20 @@ import { MicPermission, MicPicker } from '@/features/interview/components/MicSet
 import { LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
 import { DEFAULT_WORKSPACE_SIZE, useWorkspaceLayout } from '@/features/workspace/layout';
 import { WorkspacePane } from '@/features/workspace/WorkspacePane';
+import { AfterInterview } from '@/features/report/AfterInterview';
 
 const TRANSCRIPT_KEY = 'ip.transcriptOpen';
 
-const END_REASON_TEXT: Record<NonNullable<InterviewInfo['endReason']>, string> = {
-  interviewer: 'The interviewer wrapped up.',
-  candidate_voice: 'You asked to stop.',
-  candidate_button: 'You ended the interview.',
-  time_cap: 'Time ran out.',
-};
+type RoomMode = 'interview' | 'debrief' | 'over';
 
 /** The interview room (F2.11): focus mode, no sidebar. */
 export default function InterviewRoom() {
   const { id = 'test' } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const autostart = (location.state as { autostart?: boolean } | null)?.autostart === true;
+  const navState = location.state as { autostart?: boolean; debrief?: boolean } | null;
+  const autostart = navState?.autostart === true;
+  const wantDebrief = navState?.debrief === true;
   const { client, snap, settings, setMicDevice } = useInterview(id);
   const ptt = settings?.pttKey ?? 'Alt+Space';
   usePushToTalk(client, ptt);
@@ -88,6 +86,16 @@ export default function InterviewRoom() {
     void navigate(location.pathname, { replace: true, state: null });
   }, [client, autostart, snap.connection, status, navigate, location.pathname]);
 
+  // "Discuss with interviewer" on the report page lands here and starts the discussion (F4.4).
+  const debriefBegun = useRef(false);
+  useEffect(() => {
+    if (!client || !wantDebrief || debriefBegun.current || snap.connection !== 'open') return;
+    if (status !== 'report' && status !== 'closed') return;
+    debriefBegun.current = true;
+    void client.startDebrief();
+    void navigate(location.pathname, { replace: true, state: null });
+  }, [client, wantDebrief, snap.connection, status, navigate, location.pathname]);
+
   if (snap.connection === 'missing') {
     return (
       <EmptyState
@@ -112,23 +120,37 @@ export default function InterviewRoom() {
   }
 
   const iv = snap.interview;
-  const finished =
-    status === 'evaluating' || status === 'report' || status === 'debrief' || status === 'closed';
   const { phase } = snap;
+  const debrief = status === 'debrief';
+  const over = status === 'evaluating' || status === 'report' || status === 'closed';
+  const mode: RoomMode = debrief ? 'debrief' : over ? 'over' : 'interview';
+  // F4.1: the room changes only once the closing line has finished playing.
+  const showAfter = over && phase !== 'speaking';
   const micReady = snap.mic === 'ready';
-  const canTalk = status === 'live' || status === 'connecting';
+  const interviewing = status === 'live' || status === 'connecting';
+  const canTalk = interviewing || debrief;
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar client={client} snap={snap} interview={iv} finished={finished} notStarted={notStarted} />
+      <TopBar client={client} snap={snap} interview={iv} mode={mode} notStarted={notStarted} />
 
-      {finished ? (
-        // The workspace stays viewable (read-only) next to the summary.
+      {showAfter ? (
+        // The workspace and board stay viewable (read-only) next to the summary.
         <RoomLayout interview={iv} snap={snap} client={client} readOnly>
-          <Complete interview={iv} turns={snap.transcript.length} />
+          <AfterInterview
+            interview={iv}
+            evaluation={snap.evaluation}
+            onStartDebrief={() => void client.startDebrief()}
+          />
         </RoomLayout>
       ) : (
-        <RoomLayout interview={iv} snap={snap} client={client} canShare={!notStarted && canTalk}>
+        <RoomLayout
+          interview={iv}
+          snap={snap}
+          client={client}
+          readOnly={debrief || over}
+          canShare={!notStarted && interviewing}
+        >
           <>
             <div className="flex w-full flex-1 flex-col items-center justify-center gap-8 pt-6">
               <Orb client={client} phase={phase} />
@@ -250,13 +272,13 @@ function TopBar({
   client,
   snap,
   interview,
-  finished,
+  mode,
   notStarted,
 }: {
   client: InterviewClient;
   snap: InterviewSnapshot;
   interview: InterviewInfo;
-  finished: boolean;
+  mode: RoomMode;
   notStarted: boolean;
 }) {
   const [confirm, setConfirm] = useState(false);
@@ -275,6 +297,11 @@ function TopBar({
         </Tooltip>
         <span className="truncate text-sm font-medium">{title}</span>
         {!config.playground && <Badge>{LEVEL_LABELS[config.level]}</Badge>}
+        {mode === 'debrief' && (
+          <Badge tone="accent">
+            <MessagesSquare size={12} /> Discussion
+          </Badge>
+        )}
         {snap.connection !== 'open' && (
           <Badge tone="warning" dot>
             {snap.connection === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}
@@ -282,7 +309,13 @@ function TopBar({
         )}
       </div>
 
-      {!finished && (
+      {mode === 'debrief' && (
+        <Button variant="secondary" size="sm" icon={<Square size={12} />} onClick={() => client.endDebrief()}>
+          End discussion
+        </Button>
+      )}
+
+      {mode === 'interview' && (
         <div className="flex items-center gap-2">
           <Timer client={client} snap={snap} />
           {status === 'paused' ? (
@@ -408,33 +441,6 @@ function PausedOverlay({ onResume }: { onResume: () => void }) {
       <Button variant="primary" icon={<Play size={16} />} onClick={onResume}>
         Resume
       </Button>
-    </div>
-  );
-}
-
-function Complete({ interview, turns }: { interview: InterviewInfo; turns: number }) {
-  const started = interview.startedAt ? Date.parse(interview.startedAt) : null;
-  const ended = interview.endedAt ? Date.parse(interview.endedAt) : null;
-  const minutes = started && ended ? Math.max(1, Math.round((ended - started) / 60_000)) : null;
-  return (
-    <div className="flex flex-1 animate-fade-in flex-col items-center justify-center gap-6 text-center">
-      <div className="flex size-14 items-center justify-center rounded-full bg-success/15 text-success">
-        <CheckCircle2 size={28} />
-      </div>
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Interview complete</h1>
-        <p className="mt-2 text-[15px] text-muted">
-          {interview.endReason ? END_REASON_TEXT[interview.endReason] : ''}
-          {minutes ? ` ${minutes} min · ` : ' '}
-          {turns} turns.
-        </p>
-      </div>
-      <p className="max-w-md text-sm text-faint">
-        Scoring and a detailed report will appear here once evaluation is built (Phase 4).
-      </p>
-      <Link to="/">
-        <Button variant="primary">Back to dashboard</Button>
-      </Link>
     </div>
   );
 }

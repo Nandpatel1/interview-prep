@@ -7,7 +7,7 @@
  *   server → client: TTS audio with a 9-byte header (see encodeAudioFrame), PCM @ 24 kHz.
  */
 
-import type { BoardItem, ClockState, InterviewInfo } from './domain.js';
+import type { BoardItem, ClockState, EvaluationStatus, InterviewInfo } from './domain.js';
 
 export const MIC_SAMPLE_RATE = 16_000;
 export const TTS_SAMPLE_RATE = 24_000;
@@ -27,6 +27,10 @@ export type ClientMessage =
   | { type: 'text.answer'; text: string }
   /** Share button / ⌘↵: let the interviewer look at the workspace (F3.5). */
   | { type: 'workspace.share' }
+  /** Start (or restart) the post-interview discussion with the mentor (F4.5). */
+  | { type: 'debrief.start' }
+  /** "End discussion" button. */
+  | { type: 'debrief.end' }
   | { type: 'tts.stop' };
 
 /** Per-turn latency breakdown in ms (F1.8). `null` = stage didn't happen (e.g. typed answer). */
@@ -58,7 +62,11 @@ export type ServerMessage =
       transcript: TranscriptTurn[];
       /** Everything on the interviewer's board so far, oldest first. */
       board: BoardItem[];
+      /** Only meaningful once the interview is over (Phase 4). */
+      evaluation: EvaluationStatus;
     }
+  /** The evaluation of this interview started, failed or finished (F4.1). */
+  | { type: 'evaluation'; evaluation: EvaluationStatus }
   /** Interview status changed (architecture §7). */
   | { type: 'state.changed'; interview: InterviewInfo; clock: ClockState }
   /** Clock correction (sent on start/pause/resume and with every turn). */

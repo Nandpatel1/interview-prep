@@ -3,6 +3,7 @@ import {
   encodeAudioFrame,
   type BoardItem,
   type EndReason,
+  type EvaluationStatus,
   type InterviewStatus,
   type ServerMessage,
   type TranscriptTurn,
@@ -21,9 +22,10 @@ import type { DeepgramTts } from '../voice/tts.js';
 import { InterviewClock } from './clock.js';
 import { COMPACT_AT_TOKENS, compactedPreamble, KEEP_TURNS, writeNotes } from './compactor.js';
 import { canTransition, isFinished } from './state.js';
-import type { InterviewToolHandlers } from './tools.js';
+import type { InterviewToolHandlers, ToolPhase } from './tools.js';
 import type { InterviewWorkspace } from '../workspace/service.js';
 import { WorkspaceError } from '../workspace/store.js';
+import { DEBRIEF_OPENING, DEBRIEF_REOPENING, writeTakeaways } from '../evaluation/debrief.js';
 
 export interface SessionClient {
   send(msg: ServerMessage): void;
@@ -46,8 +48,13 @@ export interface SessionDeps {
    */
   createConversation: (
     events: ConstructorParameters<typeof ClaudeConversation>[1],
-    opts: { resume: string | null; tools: InterviewToolHandlers },
+    opts: { resume: string | null; tools: InterviewToolHandlers; phase: ToolPhase },
   ) => Conversation;
+  /** Evaluation of the finished interview (Phase 4). Without it, nothing is scored. */
+  evaluation?: {
+    status(interviewId: string): EvaluationStatus;
+    ensure(interviewId: string): EvaluationStatus;
+  };
   /** The candidate's files and whiteboard (Phase 3). Without it, workspace tools say so. */
   workspace?: InterviewWorkspace;
   /** Haiku calls (compaction notes). Without it, compaction is off. */
@@ -142,22 +149,27 @@ export class InterviewSession {
   private compactionSeq = 0;
   private compactedTurns = 0;
   private preamble: string | null = null;
+  /** Debrief compaction notes live only in memory (the debrief SDK session carries the rest). */
+  private debriefNotes: string | null = null;
   private disposed = false;
+  /** Interview, or the post-interview discussion with the mentor (F4.5). */
+  private phase: ToolPhase;
 
   constructor(private readonly deps: SessionDeps) {
     const row = deps.repos.interviews.get(deps.interviewId);
     if (!row) throw new Error(`interview ${deps.interviewId} not found`);
     this.row = row;
     this.now = deps.now ?? Date.now;
+    this.phase = row.status === 'debrief' ? 'debrief' : 'interview';
     this.clock = new InterviewClock(row.elapsedMs, row.config.durationMin * 60_000, this.now);
-    this.claude = this.newConversation(row.sdkSessionId);
+    this.claude = this.newConversation(this.phase === 'debrief' ? row.debriefSessionId : row.sdkSessionId);
     this.tts = deps.createTts({
       onAudio: (id, pcm) => this.onAudio(id, pcm),
       onDrained: (id) => this.onDrained(id),
       onError: (err) =>
         this.send({ type: 'error', code: 'tts_failed', message: `Voice output failed: ${err.message}` }),
     });
-    const transcript = deps.repos.turns.transcript(deps.interviewId);
+    const transcript = deps.repos.turns.transcript(deps.interviewId, this.phase);
     this.lastInterviewerText = [...transcript].reverse().find((t) => t.role === 'interviewer')?.text ?? '';
     // The server stopped during the closing line: the interview is over.
     if (row.status === 'wrapping') {
@@ -171,9 +183,13 @@ export class InterviewSession {
   }
 
   private newConversation(resume: string | null): Conversation {
+    const phase = this.phase;
     return this.deps.createConversation(
       {
-        onSessionId: (id) => this.deps.repos.interviews.setSdkSession(this.deps.interviewId, id),
+        onSessionId: (id) =>
+          phase === 'debrief'
+            ? this.deps.repos.interviews.setDebriefSession(this.deps.interviewId, id)
+            : this.deps.repos.interviews.setSdkSession(this.deps.interviewId, id),
         onTextDelta: (t) => this.onTextDelta(t),
         onTurnEnd: (r) => this.onTurnEnd(r.usage, r.failure),
       },
@@ -184,24 +200,34 @@ export class InterviewSession {
           showOnBoard: (item) => this.showOnBoard(item),
           readWorkspace: (paths) => this.readWorkspace(paths),
           seedWorkspace: (files) => this.seedWorkspace(files),
+          endDiscussion: () => this.onEndTool('interviewer'),
         },
+        phase,
       },
     );
+  }
+
+  private readyMessage(): ServerMessage {
+    const id = this.deps.interviewId;
+    return {
+      type: 'session.ready',
+      interviewId: id,
+      interview: toInfo(this.row),
+      clock: this.clock.state(),
+      transcript: this.deps.repos.turns.transcript(id, this.phase),
+      board: this.deps.repos.board.list(id),
+      evaluation: this.deps.evaluation?.status(id) ?? { state: 'pending' },
+    };
   }
 
   // ---- client lifecycle -------------------------------------------------------------------
 
   attach(client: SessionClient): void {
     this.client = client;
-    client.send({
-      type: 'session.ready',
-      interviewId: this.deps.interviewId,
-      interview: toInfo(this.row),
-      clock: this.clock.state(),
-      transcript: this.deps.repos.turns.transcript(this.deps.interviewId),
-      board: this.deps.repos.board.list(this.deps.interviewId),
-    });
-    if (isFinished(this.row.status)) return;
+    client.send(this.readyMessage());
+    // After a server restart nothing is evaluating yet: opening the room starts it again.
+    if (this.row.status === 'evaluating') this.deps.evaluation?.ensure(this.deps.interviewId);
+    if (isFinished(this.row.status) && this.row.status !== 'debrief') return;
     // Warm both expensive connections while the candidate gets ready.
     this.claude.start();
     this.tts.warm();
@@ -263,6 +289,7 @@ export class InterviewSession {
 
   /** "End interview" button (after the confirm dialog). */
   async endByCandidate(): Promise<void> {
+    if (this.row.status === 'debrief') return this.endDebrief();
     if (isFinished(this.row.status)) return;
     if (this.row.status === 'setup') return this.badState('The interview has not started.');
     await this.serverEnd('candidate_button', BUTTON_END_NOTE);
@@ -281,8 +308,14 @@ export class InterviewSession {
     const r = this.reply;
     if (r && !r.textDone) {
       r.closed = true;
-      // Let the tool result reach the CLI first, then stop the turn (no monologue after it).
-      setTimeout(() => !r.textDone && void this.claude.interrupt(), 100).unref?.();
+      // Let the tool result reach the CLI first, then stop the turn (no monologue after it). The
+      // closing line is complete at this point, so don't wait for the CLI to confirm: an interrupt
+      // after a tool result may never produce a turn result (seen in Phase 4 runs).
+      setTimeout(() => {
+        if (r.textDone) return;
+        void this.claude.interrupt();
+        this.completeReply(r, null, null);
+      }, 100).unref?.();
     }
     this.requestEnd(reason, true);
   }
@@ -292,20 +325,23 @@ export class InterviewSession {
    * finished once the current/next reply has been spoken (finishEnding).
    */
   private requestEnd(reason: EndReason, fromTool: boolean): void {
-    if (this.ending || isFinished(this.row.status)) return;
-    if (!canTransition(this.row.status, 'wrapping')) return;
+    if (this.ending) return;
+    const debrief = this.phase === 'debrief';
+    if (debrief ? this.row.status !== 'debrief' : isFinished(this.row.status)) return;
+    if (!debrief && !canTransition(this.row.status, 'wrapping')) return;
     // From the end_interview tool: the reply being written is the closing line.
     // From the server: the next reply (the goodbye it is about to ask for) is.
     const afterReply = fromTool && this.reply ? this.reply.id : this.nextReplyId;
     this.ending = { reason, afterReply };
     this.recording?.cancel();
     this.recording = null;
-    this.transition('wrapping');
+    if (!debrief) this.transition('wrapping');
     this.ending.timer = setTimeout(() => this.finishEnding(), CLOSING_TIMEOUT_MS);
     this.ending.timer.unref?.();
   }
 
   private finishEnding(): void {
+    if (this.phase === 'debrief') return this.finishDebrief();
     if (!this.ending || this.row.status !== 'wrapping') return;
     clearTimeout(this.ending.timer);
     this.stopClock();
@@ -313,10 +349,90 @@ export class InterviewSession {
     this.deps.repos.interviews.markEnded(this.deps.interviewId, this.ending.reason, at);
     this.row.endedAt = at;
     this.row.endReason = this.ending.reason;
-    // Phase 4's evaluator picks up interviews in `evaluating`.
     this.transition('evaluating');
     this.claude.close();
     this.tts.close();
+    this.ending = null;
+    this.deps.evaluation?.ensure(this.deps.interviewId); // F4.1: scoring starts by itself
+  }
+
+  /**
+   * The status changed outside this session (evaluation finished, "Not now" closed it): pick it
+   * up and tell the browser.
+   */
+  refresh(evaluation?: EvaluationStatus): void {
+    const status = this.deps.repos.interviews.get(this.deps.interviewId)?.status;
+    if (evaluation) this.send({ type: 'evaluation', evaluation });
+    if (!status || status === this.row.status) return;
+    this.row.status = status;
+    this.send({ type: 'state.changed', interview: toInfo(this.row), clock: this.clock.state() });
+  }
+
+  // ---- post-interview discussion (F4.5) ---------------------------------------------------
+
+  /** Start the discussion with the mentor, right after the report or any time later. */
+  async startDebrief(): Promise<void> {
+    const s = this.row.status;
+    if (s === 'debrief') return this.badState('The discussion is already running.');
+    if (s !== 'report' && s !== 'closed') return this.badState('The report is not ready yet.');
+    if (!this.deps.repos.evaluations.get(this.deps.interviewId))
+      return this.badState('The report is not ready yet.');
+    const id = this.deps.interviewId;
+    const fresh = this.deps.repos.interviews.get(id);
+    this.claude.close();
+    this.phase = 'debrief';
+    this.reply = null;
+    this.ending = null;
+    this.pendingNotes = [];
+    this.compacting = null;
+    this.compactionSeq++;
+    this.compactedTurns = 0;
+    this.preamble = null;
+    this.debriefNotes = null;
+    const earlier = this.deps.repos.turns.transcript(id, 'debrief');
+    this.lastInterviewerText = [...earlier].reverse().find((t) => t.role === 'interviewer')?.text ?? '';
+    this.claude = this.newConversation(fresh?.debriefSessionId ?? null);
+    this.transition('debrief');
+    this.send(this.readyMessage()); // the room switches to the discussion's transcript
+    this.claude.start();
+    this.tts.warm();
+    this.log(earlier.length ? 'discussion resumed' : 'discussion started');
+    await this.sendToInterviewer(earlier.length ? DEBRIEF_REOPENING : DEBRIEF_OPENING, { system: true });
+  }
+
+  /** "End discussion" button: stop right away (no goodbye needed). */
+  endDebrief(): void {
+    if (this.row.status !== 'debrief') return;
+    this.bargeIn();
+    this.pttCancel();
+    this.ending ??= { reason: 'candidate_button', afterReply: this.nextReplyId };
+    this.finishDebrief();
+  }
+
+  private finishDebrief(): void {
+    if (this.row.status !== 'debrief') return;
+    clearTimeout(this.ending?.timer);
+    this.ending = null;
+    this.transition('closed');
+    this.claude.close();
+    this.tts.close();
+    void this.saveTakeaways();
+  }
+
+  /** F4.6: Haiku notes of the whole discussion so far, merged with earlier ones. */
+  private async saveTakeaways(): Promise<void> {
+    const { repos, interviewId, oneShot } = this.deps;
+    const turns = repos.turns.log(interviewId, 'debrief');
+    if (!oneShot || !turns.some((t) => t.role === 'candidate')) return;
+    try {
+      const previous = repos.interviews.get(interviewId)?.debriefMd ?? null;
+      const { text, usage } = await writeTakeaways(oneShot, previous, turns);
+      repos.usage.record({ interviewId, ...usage, purpose: 'background' });
+      if (text.trim()) repos.interviews.setDebriefTakeaways(interviewId, text.trim());
+      this.log('takeaways saved');
+    } catch (err) {
+      this.log(`takeaways failed: ${(err as Error).message}`);
+    }
   }
 
   private transition(to: InterviewStatus): void {
@@ -378,7 +494,7 @@ export class InterviewSession {
   /** Talking is allowed while live, or over the opening line (which makes it live). */
   private canTalk(): boolean {
     const s = this.row.status;
-    if (s === 'live' || s === 'connecting') return true;
+    if (s === 'live' || s === 'connecting' || s === 'debrief') return true;
     this.badState(s === 'paused' ? 'The interview is paused.' : 'The interview is over.');
     return false;
   }
@@ -418,6 +534,7 @@ export class InterviewSession {
           interviewId: this.deps.interviewId,
           model: 'deepgram-nova-3',
           sttSeconds: r.audioSeconds,
+          purpose: this.phase,
         });
       }
     } catch (err) {
@@ -432,8 +549,13 @@ export class InterviewSession {
       this.send({ type: 'stt.empty' });
       return;
     }
-    if (isFinished(this.row.status) || this.row.status === 'paused') return;
+    if (!this.canTalkQuietly()) return;
     await this.candidateTurn(text, stop, performance.now());
+  }
+
+  private canTalkQuietly(): boolean {
+    const s = this.row.status;
+    return s === 'live' || s === 'connecting' || s === 'debrief';
   }
 
   async textAnswer(text: string): Promise<void> {
@@ -465,8 +587,8 @@ export class InterviewSession {
   }
 
   private showOnBoard(input: Omit<BoardItem, 'id' | 'createdAt'>): string {
-    if (isFinished(this.row.status)) return 'The interview is over.';
-    const item = this.deps.repos.board.add(this.deps.interviewId, input, new Date(this.now()));
+    if (isFinished(this.row.status) && this.row.status !== 'debrief') return 'The interview is over.';
+    const item = this.deps.repos.board.add(this.deps.interviewId, input, new Date(this.now()), this.phase);
     this.send({ type: 'board.item', item });
     this.log(`board: ${item.kind} "${item.title}" (${item.content.length} chars)`);
     return 'Shown on the board.';
@@ -483,6 +605,7 @@ export class InterviewSession {
       interviewId: this.deps.interviewId,
       role: 'system',
       text: note,
+      phase: this.phase,
       startedAt: new Date(this.now()).toISOString(),
     });
     this.log(note);
@@ -535,6 +658,7 @@ export class InterviewSession {
       interviewId: this.deps.interviewId,
       role: 'candidate',
       text,
+      phase: this.phase,
       startedAt,
       endedAt: startedAt,
     });
@@ -565,8 +689,9 @@ export class InterviewSession {
     }
     if (this.disposed) return;
 
+    const debrief = this.phase === 'debrief';
     const notes = [...this.pendingNotes.splice(0)];
-    if (!opts.system && !this.ending) {
+    if (!opts.system && !this.ending && !debrief) {
       const nudge = this.clock.nudge();
       if (nudge) notes.push(nudge);
     }
@@ -576,13 +701,15 @@ export class InterviewSession {
         interviewId: this.deps.interviewId,
         role: 'system',
         text: n,
+        phase: this.phase,
         startedAt: now,
       });
     }
     if (this.clock.running)
       this.deps.repos.interviews.setElapsed(this.deps.interviewId, this.clock.elapsed());
 
-    let message = `${this.clock.tag()} ${text}${notes.length ? `\n${notes.join('\n')}` : ''}`;
+    // No clock in the discussion (F4.5).
+    let message = `${debrief ? '' : `${this.clock.tag()} `}${text}${notes.length ? `\n${notes.join('\n')}` : ''}`;
     if (this.preamble) {
       message = `${this.preamble}\n\n${message}`;
       this.preamble = null;
@@ -656,7 +783,21 @@ export class InterviewSession {
 
   private onTurnEnd(usage: TurnUsage | null, failure: ClaudeFailure | null): void {
     const r = this.reply;
-    if (!r || r.textDone) return;
+    if (!r) return;
+    if (r.textDone) {
+      // A closing reply was completed locally; its usage can still arrive afterwards.
+      if (r.closed && usage && !r.usage) {
+        r.usage = usage;
+        this.deps.repos.usage.record({ interviewId: this.deps.interviewId, ...usage, purpose: this.phase });
+      }
+      return;
+    }
+    this.completeReply(r, usage, failure);
+  }
+
+  /** The reply's text is final: flush speech, record usage, save once spoken. */
+  private completeReply(r: Reply, usage: TurnUsage | null, failure: ClaudeFailure | null): void {
+    if (r.textDone) return;
     if (r.hold) {
       r.text += r.hold;
       if (!r.interrupted) {
@@ -671,7 +812,7 @@ export class InterviewSession {
     r.failed = failure !== null && !r.closed;
 
     const { repos, interviewId } = this.deps;
-    if (usage) repos.usage.record({ interviewId, ...usage });
+    if (usage) repos.usage.record({ interviewId, ...usage, purpose: this.phase });
     if (failure && !r.interrupted && !r.closed) {
       this.send({ type: 'error', code: failure.code, message: failure.message });
     }
@@ -688,12 +829,19 @@ export class InterviewSession {
     if (r.saved || !r.textDone || !r.speechDone) return;
     r.saved = true;
     const { repos, interviewId } = this.deps;
-    if (r.ttsChars) repos.usage.record({ interviewId, model: 'deepgram-aura-2', ttsChars: r.ttsChars });
+    if (r.ttsChars)
+      repos.usage.record({
+        interviewId,
+        model: 'deepgram-aura-2',
+        ttsChars: r.ttsChars,
+        purpose: this.phase,
+      });
     const text = this.heardText(r);
     if (text) {
       const turn: TranscriptTurn = repos.turns.add({
         interviewId,
         role: 'interviewer',
+        phase: this.phase,
         text,
         startedAt: r.startedAt,
         endedAt: new Date(this.now()).toISOString(),
@@ -702,7 +850,13 @@ export class InterviewSession {
       });
       this.lastInterviewerText = turn.text;
       if (r.hint)
-        repos.turns.add({ interviewId, role: 'system', text: '(hint given)', startedAt: r.startedAt });
+        repos.turns.add({
+          interviewId,
+          role: 'system',
+          text: '(hint given)',
+          phase: this.phase,
+          startedAt: r.startedAt,
+        });
       this.send({ type: 'interviewer.done', replyId: r.id, turn });
     }
     if (this.ending && r.id >= this.ending.afterReply) return this.finishEnding(); // closing line done
@@ -741,23 +895,26 @@ export class InterviewSession {
 
   private compact(oneShot: OneShot): Promise<void> {
     const { repos, interviewId } = this.deps;
+    const phase = this.phase;
     const seq = ++this.compactionSeq;
-    const log = repos.turns.log(interviewId);
+    const log = repos.turns.log(interviewId, phase);
     const since = log.slice(this.compactedTurns);
     const recent = log.filter((t) => t.role !== 'system').slice(-KEEP_TURNS);
-    const previous = repos.interviews.get(interviewId)?.compactionMd ?? null;
+    const previous =
+      phase === 'debrief' ? this.debriefNotes : (repos.interviews.get(interviewId)?.compactionMd ?? null);
     this.deps.log?.(`compacting ${since.length} turns`);
-    const job = writeNotes(oneShot, previous, since)
+    const job = writeNotes(oneShot, previous, since, phase)
       .then(({ notes, usage }) => {
         repos.usage.record({ interviewId, ...usage, purpose: 'background' });
-        if (seq !== this.compactionSeq || this.disposed || this.ending) return;
-        repos.interviews.setCompaction(interviewId, notes);
+        if (seq !== this.compactionSeq || this.disposed || this.ending || phase !== this.phase) return;
+        if (phase === 'debrief') this.debriefNotes = notes;
+        else repos.interviews.setCompaction(interviewId, notes);
         this.compactedTurns = log.length;
         const old = this.claude;
         this.claude = this.newConversation(null);
         this.claude.start();
         old.close();
-        this.preamble = compactedPreamble(notes, recent);
+        this.preamble = compactedPreamble(notes, recent, phase);
       })
       .catch((err: Error) => this.deps.log?.(`compaction failed: ${err.message}`))
       .finally(() => {

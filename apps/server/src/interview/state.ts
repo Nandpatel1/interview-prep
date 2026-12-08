@@ -3,6 +3,7 @@ import type { InterviewStatus } from '@ip/shared';
 /**
  * Allowed status transitions (architecture §7):
  * setup → connecting → live ⇄ paused → wrapping → evaluating → report → debrief? → closed
+ * A closed interview can reopen the discussion any time (closed ⇄ debrief, F4.4).
  */
 const NEXT: Record<InterviewStatus, readonly InterviewStatus[]> = {
   setup: ['connecting'],
@@ -13,7 +14,7 @@ const NEXT: Record<InterviewStatus, readonly InterviewStatus[]> = {
   evaluating: ['report'],
   report: ['debrief', 'closed'],
   debrief: ['closed'],
-  closed: [],
+  closed: ['debrief'],
 };
 
 export class InvalidTransition extends Error {

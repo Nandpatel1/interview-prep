@@ -10,6 +10,8 @@ import { InterviewSession } from './session.js';
 import { buildSystemPrompt, usesResume } from './prompt.js';
 import { interviewTools, toolGuide, TOOL_SERVER } from './tools.js';
 import { InterviewWorkspace } from '../workspace/service.js';
+import type { EvaluationService } from '../evaluation/service.js';
+import { buildDebriefPrompt } from '../evaluation/debrief.js';
 
 /** Sessions stay alive this long after the browser disconnects (reloads, network blips). */
 const IDLE_DISPOSE_MS = 10 * 60_000;
@@ -27,9 +29,34 @@ export class SessionRegistry {
     private readonly config: Config,
     db: Database,
     private readonly oneShot: OneShot = runOneShot,
+    private readonly evaluations?: EvaluationService,
   ) {
     this.repos = makeRepos(db);
     this.stt = new DeepgramStt(config.deepgramApiKey);
+    // Evaluation finished/failed: tell the room if it's open.
+    evaluations?.onChange((id, status) => this.sessions.get(id)?.session.refresh(status));
+  }
+
+  /** The interview's status changed outside a session (REST): update an open room. */
+  refresh(interviewId: string): void {
+    this.sessions.get(interviewId)?.session.refresh();
+  }
+
+  /**
+   * The mentor's system prompt (F4.5). Only built once the interview is scored; everything in it
+   * is fixed by then, so it is the same bytes on every turn and after a restart (cache, resume).
+   */
+  private debriefPrompt(interviewId: string): string {
+    const row = this.repos.interviews.get(interviewId);
+    const evaluation = this.repos.evaluations.get(interviewId);
+    if (!row || !evaluation) throw new Error('The report is not ready yet.');
+    return buildDebriefPrompt({
+      config: row.config,
+      report: evaluation.report,
+      turns: this.repos.turns.log(interviewId, 'interview'),
+      notes: row.compactionMd,
+      toolGuide: toolGuide(row.config.type, 'debrief'),
+    });
   }
 
   /** Returns the live session for an interview, creating it if needed; undefined if no such interview. */
@@ -60,18 +87,21 @@ export class SessionRegistry {
       repos: this.repos,
       stt: this.stt,
       oneShot: this.oneShot,
+      evaluation: this.evaluations,
       workspace: new InterviewWorkspace(this.config.dataDir, interviewId, this.repos),
       compactAtTokens: this.config.compactAtTokens,
       keyterms: config.tech ? config.tech.split(/[\s,/]+/).filter((w) => w.length > 1) : [],
       log: (m) => console.log(`  · [${interviewId}] ${m}`),
       createTts: (events) => new DeepgramTts(apiKey, settings.voice, events),
-      createConversation: (events, { resume, tools }) => {
-        const t = interviewTools(config.type, tools);
+      createConversation: (events, { resume, tools, phase }) => {
+        const t = interviewTools(config.type, tools, phase);
+        const debrief = phase === 'debrief';
         return new ClaudeConversation(
           {
-            systemPrompt,
+            systemPrompt: debrief ? this.debriefPrompt(interviewId) : systemPrompt,
             model: settings.interviewerModel,
-            effort: settings.interviewerEffort,
+            // The discussion always runs at medium effort (F4.5).
+            effort: debrief ? 'medium' : settings.interviewerEffort,
             resume,
             mcpServers: { [TOOL_SERVER]: t.server },
             allowedTools: t.allowedTools,

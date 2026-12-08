@@ -74,6 +74,34 @@ export function buildSystemPrompt({ config, toolGuide, brief, resumeMd }: Prompt
   return sections.filter(Boolean).join('\n\n') + '\n';
 }
 
+/** The body of one `## Heading` section of a type's playbook ('' if missing). */
+export function playbookSection(type: InterviewType, heading: string): string {
+  const lines = PLAYBOOKS[type].split('\n');
+  const start = lines.findIndex((l) => l.trim().toLowerCase() === `## ${heading.toLowerCase()}`);
+  if (start === -1) return '';
+  const end = lines.findIndex((l, i) => i > start && l.startsWith('## '));
+  return lines
+    .slice(start + 1, end === -1 ? undefined : end)
+    .join('\n')
+    .trim();
+}
+
+/** Rubric dimensions of a type, from its playbook ("a · b · c"). */
+export function rubricFor(type: InterviewType): string[] {
+  return playbookSection(type, 'Rubric')
+    .split('·')
+    .map((d) => d.trim())
+    .filter(Boolean);
+}
+
+/** What the playbook expects at this level (one line), or ''. */
+export function levelBar(type: InterviewType, level: Level): string {
+  const line = playbookSection(type, 'Level')
+    .split('\n')
+    .find((l) => l.startsWith(`- ${level}:`));
+  return line ? line.slice(`- ${level}:`.length).trim() : '';
+}
+
 /** Whether this interview should carry the condensed resume in its prompt. */
 export function usesResume(type: InterviewType): boolean {
   return type === 'resume' || type === 'mixed';

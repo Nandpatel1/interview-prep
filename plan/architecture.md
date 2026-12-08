@@ -187,10 +187,11 @@ Three layers, from always-present to rarely-loaded:
 | `seed_workspace` | `files[{path, content}]` | Puts starter files in the candidate workspace; never overwrites; counted as seen | `"Created: …"` / `"Skipped (already exist): …"` |
 | `recall_memory` | `query` | FTS5 search over digests + transcript chunks | ≤ 3 snippets, ≤ 300 tokens |
 | `end_interview` | `reason` | Moves the interview to wrap-up, after the closing line is spoken | `"ending"` |
+| `end_discussion` | — | Debrief only: closes the post-interview discussion after the mentor's goodbye is spoken | `"Discussion ended. Write nothing more."` |
 
 The SDK must be configured so these tools run **without permission prompts**, for example with `allowedTools` listing exactly these.
 
-Tools are scoped per interview type (`toolsFor(type)`): behavioral gets only `show_on_board` and `end_interview`, so the workspace schemas cost it nothing.
+Tools are scoped per interview type and phase (`toolsFor(type, phase)`): behavioral gets only `show_on_board` and `end_interview`, so the workspace schemas cost it nothing. The debrief gets `show_on_board`, `read_workspace` (not for behavioral) and `end_discussion`.
 
 ---
 
@@ -198,14 +199,15 @@ Tools are scoped per interview type (`toolsFor(type)`): behavioral gets only `sh
 
 ```
 setup ─► connecting ─► live ─► wrapping ─► evaluating ─► report ─► debrief? ─► closed
-                         │  ▲
-                         ▼  │
-                        paused
+                         │  ▲                              │                  ▲   │
+                         ▼  │                              └── "Not now" ─────┘   │
+                        paused                                       debrief ◄────┘ (reopen any time)
 ```
 
 - **wrapping:** the interviewer says a closing line, then all mic input stops.
 - **evaluating:** the evaluator runs. The UI shows a calm "evaluating" state.
-- **debrief:** optional; uses the same voice loop with the mentor persona and the report in context.
+- **evaluating:** starts by itself when the interview reaches it, and again when an `evaluating` interview is opened (room or report page) after a restart. A failed run waits for the **Retry** button.
+- **debrief:** optional; uses the same voice loop with the mentor persona and the report in context. `closed → debrief` reopens it (same SDK session, resumed).
 - State is saved in `interviews.status`. Refreshing the page or restarting the server resumes the right screen, and a live session is restored with SDK `resume`.
 
 ---
@@ -214,7 +216,11 @@ setup ─► connecting ─► live ─► wrapping ─► evaluating ─► rep
 
 Client → server: `ptt.start`, binary audio frames, `ptt.stop`, `ptt.cancel`, `text.answer`, `workspace.share`, `interview.end`, `interview.pause`, `interview.resume`, `tts.stop`.
 
-Server → client: `stt.partial`, `stt.final`, `interviewer.delta` (text), `tts.audio` (binary + seq), `tts.done`, `board.item`, `workspace.seeded` (`paths`), `workspace.shared` (`when: now | next_turn`), `clock.tick`, `state.changed`, `error`. `session.ready` carries the saved board items.
+Client → server (Phase 4): `debrief.start`, `debrief.end`.
+
+Server → client: `stt.partial`, `stt.final`, `interviewer.delta` (text), `tts.audio` (binary + seq), `tts.done`, `board.item`, `workspace.seeded` (`paths`), `workspace.shared` (`when: now | next_turn`), `clock.tick`, `state.changed`, `evaluation` (`pending | running | failed | done`), `error`. `session.ready` carries the saved board items and the evaluation status; in the debrief it carries the discussion's transcript and board.
+
+Report over REST: `GET /api/interviews/:id/report` (report, transcript, discussion, takeaways, board, stats), `POST …/evaluate` (retry; 409 unless `evaluating`), `POST …/close` ("Not now": `report → closed`).
 
 Workspace files themselves go over REST (`/api/interviews/:id/workspace/…`: tree, file read/write, dir, move, delete, whiteboard), not the socket. Writes return 409 `read_only` once the interview is over.
 
@@ -261,6 +267,14 @@ Every message has `type` and `interviewId`. Binary audio frames carry a small he
 | 2026-12-08 | The language picker renames the file's extension; behavioral has no workspace tools; resume rounds default to a collapsed whiteboard | The extension is the single source of truth for language (diffs, highlighting, the interviewer's view). |
 | 2026-12-08 | Tool descriptions say *what*, the persona's Tools lines say *when*; no repetition between them | Adding the 3 workspace tools took the first request to ~4.08k tokens; trimming duplication brought it to **3.85k** (≤ 4k target). |
 | 2026-12-07 | Interview ids `test` / `test-*` auto-create a playground interview | Lets Phase 1 (and smoke tests) run without the Phase 2 setup screen. |
+| 2026-12-08 | Evaluation starts when the interview finishes, or when an `evaluating` interview is opened; never at server boot. A failed run is retried only by the **Retry** button | No surprise Opus calls after a restart; a broken evaluation can't loop and burn quota. |
+| 2026-12-08 | Evaluator: one-shot Opus 5.5, effort high, 5-min timeout, JSON validated with zod and retried once with the error. Transcript: verbatim up to 24k tokens, otherwise compaction notes + latest turns. Workspace summary ≤ 6k tokens (not for behavioral); interviewer board ≤ 12k chars. Dimension names/order normalised to the rubric | Calibrated scores need the whole interview; the caps keep a long interview inside one comfortable request. |
+| 2026-12-08 | Playground interviews and interviews with < 40 candidate words get an "insufficient" report without a model call; no discussion offer for them | Nothing to judge; saves an Opus call. |
+| 2026-12-08 | Debrief = the same `InterviewSession` in `phase: 'debrief'`, with its own SDK session (`interviews.debrief_session_id`), the mentor persona, effort **medium**, no clock. Its system prompt = persona + interview facts + scorecard + transcript (≤ 5k tokens, compaction notes first if longer) and is byte-stable | Reuses the voice loop, board, barge-in and compaction; a stable prefix is cached for every turn. |
+| 2026-12-08 | Turns and board items carry `phase` (`interview` / `debrief`, migration 005); usage purpose = phase | The evaluator and the report keep the two conversations apart. |
+| 2026-12-08 | Takeaways: Haiku, ≤ ~130 words, merged with earlier takeaways on every reopen; saved in `interviews.debrief_md` and `fts_memory` (`source='debrief'`) | Shown under "From your discussion" and ready for Phase 6 recall. |
+| 2026-12-08 | After an end tool (`end_interview`, `end_discussion`) the closing reply is completed locally 100 ms after the interrupt, without waiting for the CLI's turn result | Real run: interrupting after the tool result sometimes never produced a turn result, so the goodbye was never spoken and the discussion never closed. |
+| 2026-12-08 | The room keeps the interview view until the closing line has finished playing, then fades to the after-interview panel (F4.1) | The goodbye isn't cut off by the state change. |
 | 2026-12-07 | Opus 5.5 always emits a short thinking block before replying (adaptive thinking); `thinking: {type:'disabled'}` / `setMaxThinkingTokens(0)` did not stop it after turn 1 | F0.4. Thinking is ~100–200 tokens and the main TTFT cost (median first text 1.5–2.5 s across runs). Model/effort stay as the user chose; F1.8 tunes latency (e.g. speak while streaming, Sonnet/low effort as settings options). |
 
 ## 11. Measured numbers (fill in during Phase 0 / Phase 1)
@@ -274,4 +288,6 @@ Every message has `type` and `interviewId`. Binary audio frames carry a small he
 | Aura-2 time to first audio byte | ≤ 400 ms | **median 362 ms** (355 / 362 / 501 ms per sentence, streaming WS, linear16 24 kHz). Opening the socket costs **~1.3 s** → open it when the interview starts and keep it warm (F1.5). |
 | Nova-3 `Finalize` → final transcript | ≤ 500 ms | **360 ms** (16 kHz linear16, interim results on). Keyterms Redis / Kafka / idempotent all transcribed correctly. |
 | Tokens per 30-min interview (input / cached / output) | — | Per turn (Phase 2 runs): ~4 fresh input, 2.6k–3.9k cache read, 100–450 cache write, 35–175 output. Compaction notes (Haiku): ~1.3k in / ~600 out. Full 30-min totals: measure in your voice run. |
+| Evaluation (Opus 5.5, effort high) | — | **34–50 s**; ~3.2k input (1.4k cached) + 3–5k output incl. thinking, for 1–2 min scripted interviews. Longer interviews: measure in your voice run. |
+| Debrief | — | System prompt ~**6.3k** tokens (cache write once, then read); turns ~4–12k cache read, 100–900 output (board turns highest). Takeaways (Haiku): ~1.3k in / ~210 out. |
 | Deepgram cost per 30-min interview | ~$0.60 (TTS ~$0.45 + STT ~$0.12) | Rates confirmed in F0.5 spike: TTS $0.030 / 1k chars, STT $0.0077/min + $0.0013/min keyterms (spike run: 1,482 chars = $0.044, 14 s STT = $0.002). Real per-interview totals come from the `usage` table in Phase 1+. |

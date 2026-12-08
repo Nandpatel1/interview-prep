@@ -23,7 +23,12 @@ const toItem = (r: Raw): BoardItem => ({
 /** What the interviewer put on the board (F3.2). */
 export function boardRepo(db: Database) {
   return {
-    add(interviewId: string, item: Omit<BoardItem, 'id' | 'createdAt'>, at = new Date()): BoardItem {
+    add(
+      interviewId: string,
+      item: Omit<BoardItem, 'id' | 'createdAt'>,
+      at = new Date(),
+      phase: 'interview' | 'debrief' = 'interview',
+    ): BoardItem {
       const row: Raw = {
         id: newId(),
         kind: item.kind,
@@ -33,15 +38,19 @@ export function boardRepo(db: Database) {
         created_at: at.toISOString(),
       };
       db.prepare(
-        `INSERT INTO board_items (id, interview_id, kind, title, language, content, created_at)
-         VALUES (@id, @interview_id, @kind, @title, @language, @content, @created_at)`,
-      ).run({ ...row, interview_id: interviewId });
+        `INSERT INTO board_items (id, interview_id, kind, title, language, content, created_at, phase)
+         VALUES (@id, @interview_id, @kind, @title, @language, @content, @created_at, @phase)`,
+      ).run({ ...row, interview_id: interviewId, phase });
       return toItem(row);
     },
-    list(interviewId: string): BoardItem[] {
+    /** Everything on the board (both phases), or one phase only. */
+    list(interviewId: string, phase?: 'interview' | 'debrief'): BoardItem[] {
       return db
-        .prepare<[string], Raw>('SELECT * FROM board_items WHERE interview_id = ? ORDER BY created_at, id')
-        .all(interviewId)
+        .prepare<[string, string | null, string | null], Raw>(
+          `SELECT * FROM board_items WHERE interview_id = ? AND (? IS NULL OR phase = ?)
+             ORDER BY created_at, id`,
+        )
+        .all(interviewId, phase ?? null, phase ?? null)
         .map(toItem);
     },
   };

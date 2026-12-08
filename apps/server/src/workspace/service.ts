@@ -55,6 +55,34 @@ export class InterviewWorkspace {
   }
 
   /**
+   * The whole final workspace as the evaluator sees it (F4.2): like a first read_workspace, but
+   * without touching the interviewer's snapshots. Starter files are labelled as the interviewer's.
+   */
+  finalSummary(budgetTokens = 6000): string {
+    const { files } = this.store.list();
+    const whiteboard = whiteboardToText(this.store.readWhiteboard());
+    if (!files.length && !whiteboard) return '';
+    const r = readWorkspace({
+      files: files.map((f) => ({ path: f.path, read: () => this.store.read(f.path) })),
+      whiteboard,
+      snapshots: new Map(),
+      budgetTokens,
+    });
+    const seeded = [...this.repos.snapshots.all(this.interviewId).values()]
+      .filter((s) => s.seeded)
+      .map((s) => s.path)
+      .filter((p) => files.some((f) => f.path === p));
+    return [
+      seeded.length
+        ? `Starter files written by the interviewer (not the candidate's work unless edited): ${seeded.join(', ')}`
+        : '',
+      r.text,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  /**
    * seed_workspace: creates starter files. Never overwrites the candidate's work; seeded content
    * counts as already seen, so it isn't sent back to the interviewer.
    */

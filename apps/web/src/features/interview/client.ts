@@ -2,6 +2,7 @@ import {
   AUDIO_KIND_TTS,
   decodeAudioFrame,
   type ClockState,
+  type EvaluationStatus,
   type InterviewInfo,
   type BoardItem,
   type ClientMessage,
@@ -43,6 +44,8 @@ export interface InterviewSnapshot {
   board: BoardItem[];
   /** Last batch of starter files from the interviewer (`seq` changes with every batch). */
   seeded: { paths: string[]; seq: number } | null;
+  /** Scoring of the finished interview (Phase 4). */
+  evaluation: EvaluationStatus;
 }
 
 export interface Notice {
@@ -88,6 +91,7 @@ export class InterviewClient {
     clock: null,
     board: [],
     seeded: null,
+    evaluation: { state: 'pending' },
   };
 
   constructor(
@@ -187,7 +191,11 @@ export class InterviewClient {
           interview: msg.interview,
           clock: { ...msg.clock, at: performance.now() },
           board: msg.board,
+          evaluation: msg.evaluation,
         });
+        break;
+      case 'evaluation':
+        this.set({ evaluation: msg.evaluation });
         break;
       case 'board.item':
         this.set({ board: [...this.snap.board, msg.item] });
@@ -358,10 +366,10 @@ export class InterviewClient {
     else await this.startPtt();
   }
 
-  /** Talking is possible before the interview is over and while it isn't paused. */
+  /** Talking is possible before the interview is over (not paused), and in the discussion. */
   get canTalk(): boolean {
     const s = this.snap.interview?.status;
-    return this.snap.connection === 'open' && (s === 'live' || s === 'connecting');
+    return this.snap.connection === 'open' && (s === 'live' || s === 'connecting' || s === 'debrief');
   }
 
   /** Elapsed interview time right now (interpolated between server updates). */
@@ -402,6 +410,21 @@ export class InterviewClient {
     if (this.snap.phase === 'recording') this.cancelPtt();
     this.player.stop();
     this.send({ type: 'interview.end' });
+  }
+
+  /** Start (or reopen) the post-interview discussion; the mentor speaks first (F4.5). */
+  async startDebrief() {
+    await unlockAudio();
+    this.send({ type: 'debrief.start' });
+    this.set({ phase: 'thinking', transcript: [], streaming: null });
+    if (!this.mic.isOpen) void this.enableMic();
+  }
+
+  endDebrief() {
+    if (this.snap.phase === 'recording') this.cancelPtt();
+    this.player.stop();
+    this.send({ type: 'debrief.end' });
+    this.set({ phase: 'idle' });
   }
 
   async startPtt() {

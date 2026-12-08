@@ -1,9 +1,11 @@
 import type {
   AppSettings,
   CreateInterviewRequest,
+  EvaluationStatus,
   HealthResponse,
   InterviewConfig,
   InterviewInfo,
+  ReportResponse,
   Resume,
   ResumePatch,
   SettingsPatch,
@@ -48,6 +50,12 @@ export const api = {
   interview: (id: string) => request<InterviewInfo>('GET', `/interviews/${encodeURIComponent(id)}`),
   lastConfig: () => request<InterviewConfig | null>('GET', '/interviews/last-config'),
   activeInterviews: () => request<InterviewInfo[]>('GET', '/interviews/active'),
+  report: (id: string) => request<ReportResponse>('GET', `/interviews/${encodeURIComponent(id)}/report`),
+  retryEvaluation: (id: string) =>
+    request<EvaluationStatus>('POST', `/interviews/${encodeURIComponent(id)}/evaluate`),
+  /** "Not now" on the discussion offer (F4.4). */
+  closeInterview: (id: string) =>
+    request<InterviewInfo>('POST', `/interviews/${encodeURIComponent(id)}/close`),
 
   resumes: () => request<Resume[]>('GET', '/resumes'),
   pasteResume: (text: string) => request<Resume>('POST', '/resumes', { text }),

@@ -109,11 +109,11 @@
 
 | ID | Functionality | Status | Notes |
 |---|---|---|---|
-| F4.1 | Wrap-up transition | ⬜ | |
-| F4.2 | Evaluator | ⬜ | |
-| F4.3 | Report page | ⬜ | |
-| F4.4 | Post-interview discussion offer | ⬜ | |
-| F4.5 | Debrief mode | ⬜ | |
-| F4.6 | Debrief takeaways | ⬜ | |
+| F4.1 | Wrap-up transition | ✅ | The room switches once the closing line has played: "Interview complete" + duration, questions, end reason, "Evaluating…". Evaluation starts by itself (and again if an `evaluating` interview is opened after a restart); failures show the reason + **Retry**. Live `evaluation` messages over the socket. |
+| F4.2 | Evaluator | ✅ | `evaluation/`: one-shot Opus 5.5, effort high, zod-validated JSON, one retry with the error. Input: rubric + level bar + goal, transcript (verbatim ≤ 24k tokens, else notes + latest turns), workspace summary (≤ 6k), interviewer board. Hints counted, untested dimensions `null`. Too little to judge / playground → "insufficient" without a model call. Real runs: 34–50 s; same HLD answers scored **68 at mid, 44 at senior**; LLD senior 24, behavioral junior 32 (canned answers that dodged questions — called out with evidence). |
+| F4.3 | Report page | ✅ | `/report/:id`: header (type, level, date, duration, end reason, hints), score ring + hire pill + summary, expandable 1–5 dimension bars, question accordion with hidden "strong answer", strengths / improve / study columns, "From your discussion", collapsible transcript, discussion and read-only final workspace + board. Polls while evaluating; Retry on failure; Rejoin if still live. |
+| F4.4 | Post-interview discussion offer | ✅ | Panel "Want to talk it through with your interviewer?" with Start discussion / Not now ("Not now" → `report → closed` → report page). Discuss is available any time from the report page and the room; no offer for unscored interviews. |
+| F4.5 | Debrief mode | ✅ | Same session in `phase: 'debrief'`: own SDK session (resumed on reopen), mentor persona `prompts/debrief.md` + facts + scorecard + transcript (≤ 5k tokens) as a stable cached prompt (~6.3k), effort medium, no clock. Tools: board, `read_workspace`, `end_discussion`. Turns/board/usage tagged `debrief`; compaction keeps debrief notes. **End discussion** button and by voice. Mentor drew a mermaid diagram on the board in the real run. |
+| F4.6 | Debrief takeaways | ✅ | Haiku writes 3–5 bullets (≤ ~130 words; ~1.3k in / ~210 out) when the discussion ends, merged with earlier ones on reopen. Saved in `interviews.debrief_md` + `fts_memory` (`source='debrief'`), shown under "From your discussion". |
 
-**Implemented: 0 / 6** · **Next up:** F4.1
+**Implemented: 6 / 6** · **Next up:** your voice run, then Phase 5

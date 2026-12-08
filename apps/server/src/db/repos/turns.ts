@@ -52,23 +52,26 @@ export function turnsRepo(db: Database) {
       const role = t.role as TranscriptTurn['role'];
       return { id, role, text: t.text, ...(t.interrupted ? { interrupted: true } : {}) };
     },
-    /** Every interview-phase turn including system notes, oldest first (compaction input). */
-    log(interviewId: string): { role: NewTurn['role']; text: string }[] {
+    /** Every turn of one phase including system notes, oldest first (compaction, evaluation). */
+    log(
+      interviewId: string,
+      phase: 'interview' | 'debrief' = 'interview',
+    ): { role: NewTurn['role']; text: string }[] {
       return db
-        .prepare<[string], { role: NewTurn['role']; text: string }>(
-          `SELECT role, text FROM turns WHERE interview_id = ? AND phase = 'interview'
+        .prepare<[string, string], { role: NewTurn['role']; text: string }>(
+          `SELECT role, text FROM turns WHERE interview_id = ? AND phase = ?
              ORDER BY started_at, id`,
         )
-        .all(interviewId);
+        .all(interviewId, phase);
     },
-    /** Candidate + interviewer turns for the transcript panel, oldest first. */
-    transcript(interviewId: string): TranscriptTurn[] {
+    /** Candidate + interviewer turns of one phase for the transcript panel, oldest first. */
+    transcript(interviewId: string, phase: 'interview' | 'debrief' = 'interview'): TranscriptTurn[] {
       return db
-        .prepare<[string], Raw>(
+        .prepare<[string, string], Raw>(
           `SELECT id, role, text, interrupted FROM turns
-             WHERE interview_id = ? AND role != 'system' ORDER BY started_at, id`,
+             WHERE interview_id = ? AND phase = ? AND role != 'system' ORDER BY started_at, id`,
         )
-        .all(interviewId)
+        .all(interviewId, phase)
         .map((r) => ({
           id: r.id,
           role: r.role as 'candidate' | 'interviewer',

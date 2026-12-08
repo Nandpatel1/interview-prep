@@ -2,6 +2,9 @@ import { loadEnvFile, parseConfig } from './config.js';
 import { openDb } from './db/index.js';
 import { buildApp } from './app.js';
 import { SessionRegistry } from './interview/registry.js';
+import { EvaluationService } from './evaluation/service.js';
+import { repos } from './db/repos/index.js';
+import { runOneShot } from './claude/oneshot.js';
 
 loadEnvFile();
 const parsed = parseConfig(process.env);
@@ -12,8 +15,14 @@ if (!parsed.ok) {
 const { config } = parsed;
 
 const db = openDb(config.dataDir);
-const sessions = new SessionRegistry(config, db);
-const app = await buildApp({ config, db, sessions }, { logger: true });
+const evaluations = new EvaluationService({
+  repos: repos(db),
+  dataDir: config.dataDir,
+  oneShot: runOneShot,
+  log: (m) => console.log(`  · ${m}`),
+});
+const sessions = new SessionRegistry(config, db, runOneShot, evaluations);
+const app = await buildApp({ config, db, sessions, evaluations }, { logger: true });
 
 const shutdown = async () => {
   await app.close();

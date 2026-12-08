@@ -10,15 +10,24 @@ export interface InterviewToolHandlers {
   showOnBoard: (item: Omit<BoardItem, 'id' | 'createdAt'>) => string;
   readWorkspace: (paths?: string[]) => string;
   seedWorkspace: (files: { path: string; content: string }[]) => string;
+  /** The mentor closed the post-interview discussion (F4.5). */
+  endDiscussion: () => void;
 }
 
-type ToolName = 'show_on_board' | 'read_workspace' | 'seed_workspace' | 'end_interview';
+export type ToolPhase = 'interview' | 'debrief';
+type ToolName = 'show_on_board' | 'read_workspace' | 'seed_workspace' | 'end_interview' | 'end_discussion';
 
-/** Behavioral rounds are talk-only: no workspace tools, so their schemas cost nothing. */
-export function toolsFor(type: InterviewType): ToolName[] {
-  return type === 'behavioral'
-    ? ['show_on_board', 'end_interview']
-    : ['show_on_board', 'read_workspace', 'seed_workspace', 'end_interview'];
+/**
+ * Tools per interview type and phase. Behavioral rounds are talk-only: no workspace tools, so
+ * their schemas cost nothing. The debrief reads the (read-only) workspace but never seeds it.
+ */
+export function toolsFor(type: InterviewType, phase: ToolPhase = 'interview'): ToolName[] {
+  const workspace = type !== 'behavioral';
+  if (phase === 'debrief')
+    return ['show_on_board', ...(workspace ? (['read_workspace'] as const) : []), 'end_discussion'];
+  return workspace
+    ? ['show_on_board', 'read_workspace', 'seed_workspace', 'end_interview']
+    : ['show_on_board', 'end_interview'];
 }
 
 /** One line per tool for the persona's Tools section (static per interview type: cache-stable). */
@@ -31,9 +40,16 @@ const GUIDE: Record<ToolName, string> = {
     'seed_workspace: starter files (e.g. PROBLEM.md, a skeleton); never overwrites. Mention it in one line.',
   end_interview:
     'end_interview: call it right after your closing line, in the same reply. Say nothing after it.',
+  end_discussion:
+    'end_discussion: call it right after your closing line, in the same reply. Say nothing after it.',
+};
+const DEBRIEF_GUIDE: Partial<Record<ToolName, string>> = {
+  read_workspace:
+    'read_workspace: their final files and whiteboard. Use it when you discuss their code or diagram, not every turn.',
 };
 
-export const toolGuide = (type: InterviewType) => toolsFor(type).map((t) => GUIDE[t]);
+export const toolGuide = (type: InterviewType, phase: ToolPhase = 'interview') =>
+  toolsFor(type, phase).map((t) => (phase === 'debrief' ? DEBRIEF_GUIDE[t] : undefined) ?? GUIDE[t]);
 
 const END_REASON = {
   complete: 'interviewer',
@@ -48,7 +64,11 @@ const MAX_CONTENT = 20_000;
  * The interviewer's in-process tools (architecture §6), scoped to the interview type. Tool
  * results are short so they add little to the context.
  */
-export function interviewTools(type: InterviewType, h: InterviewToolHandlers) {
+export function interviewTools(
+  type: InterviewType,
+  h: InterviewToolHandlers,
+  phase: ToolPhase = 'interview',
+) {
   const all = {
     show_on_board: tool(
       'show_on_board',
@@ -104,8 +124,17 @@ export function interviewTools(type: InterviewType, h: InterviewToolHandlers) {
         return text('Interview ended. Write nothing more.');
       },
     ),
+    end_discussion: tool(
+      'end_discussion',
+      'End the post-interview discussion, right after your closing line.',
+      {},
+      async () => {
+        h.endDiscussion();
+        return text('Discussion ended. Write nothing more.');
+      },
+    ),
   };
-  const tools = toolsFor(type).map((n) => all[n]);
+  const tools = toolsFor(type, phase).map((n) => all[n]);
   return {
     server: createSdkMcpServer({ name: TOOL_SERVER, version: '1.0.0', tools, alwaysLoad: true }),
     allowedTools: tools.map((t) => `mcp__${TOOL_SERVER}__${t.name}`),
