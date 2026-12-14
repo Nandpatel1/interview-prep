@@ -11,4 +11,5 @@ A local voice mock-interview app: Claude (via the Agent SDK on the user's subscr
   3. update the phase status in `plan/README.md`.
 - Record changed decisions in `plan/architecture.md` → Decision log.
 - Token efficiency is a core requirement. Don't add anything to the interviewer's per-turn context without checking `plan/architecture.md` §4.
-- Run builds and other heavy jobs under `headroom` (see the global CLAUDE.md).
+- Run builds and other heavy jobs under `headroom` when installed.
+- Keep personal data out of Git. Use temporary data directories and scripted providers for tests.

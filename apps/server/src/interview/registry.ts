@@ -13,6 +13,7 @@ import { InterviewWorkspace } from '../workspace/service.js';
 import { fakeConversation, fakeStt, fakeTts } from '../fake/providers.js';
 import type { EvaluationService } from '../evaluation/service.js';
 import { buildDebriefPrompt } from '../evaluation/debrief.js';
+import { interviewerFor } from './interviewer.js';
 import type { MemoryService } from '../memory/service.js';
 
 /** Sessions stay alive this long after the browser disconnects (reloads, network blips). */
@@ -115,9 +116,8 @@ export class SessionRegistry {
         return new ClaudeConversation(
           {
             systemPrompt: debrief ? this.debriefPrompt(interviewId) : systemPrompt,
-            model: settings.interviewerModel,
-            // The discussion always runs at medium effort (F4.5).
-            effort: debrief ? 'medium' : settings.interviewerEffort,
+            // The interview's own model and effort (the discussion runs at medium, F4.5).
+            ...interviewerFor(config, settings, phase),
             resume,
             mcpServers: { [TOOL_SERVER]: t.server },
             allowedTools: t.allowedTools,

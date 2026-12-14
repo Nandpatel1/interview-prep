@@ -24,6 +24,8 @@ export interface ConversationConfig {
   resume?: string | null;
   mcpServers?: Options['mcpServers'];
   allowedTools?: string[];
+  /** SDK hooks; only the interviewer check uses them (to read the effort a turn ran at). */
+  hooks?: Options['hooks'];
 }
 
 /**
@@ -39,6 +41,8 @@ export class ClaudeConversation {
   private lastError: string | undefined;
   /** Text blocks seen in the current turn (a tool call between two blocks needs a separator). */
   private textBlocks = 0;
+  /** The model the API says answered this turn (recorded in usage instead of the one asked for). */
+  private answeredBy: string | undefined;
 
   constructor(
     private readonly cfg: ConversationConfig,
@@ -59,6 +63,7 @@ export class ClaudeConversation {
         includePartialMessages: true,
         ...(this.cfg.mcpServers ? { mcpServers: this.cfg.mcpServers } : {}),
         ...(this.cfg.allowedTools ? { allowedTools: this.cfg.allowedTools } : {}),
+        ...(this.cfg.hooks ? { hooks: this.cfg.hooks } : {}),
         ...(this.sessionId ? { resume: this.sessionId } : {}),
       },
     });
@@ -109,13 +114,14 @@ export class ClaudeConversation {
             if (this.textBlocks++ > 0) this.events.onTextDelta('\n');
           } else if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta')
             this.events.onTextDelta(ev.delta.text);
-        } else if (msg.type === 'assistant' && msg.error) {
-          this.lastError = msg.error;
+        } else if (msg.type === 'assistant') {
+          if (msg.error) this.lastError = msg.error;
+          if (msg.message.model && !this.answeredBy) this.answeredBy = msg.message.model;
         } else if (msg.type === 'result') {
           this.setSession(msg.session_id);
           const u = msg.usage;
           const usage: TurnUsage = {
-            model: this.cfg.model,
+            model: this.answeredBy ?? this.cfg.model,
             input: u.input_tokens,
             cacheRead: u.cache_read_input_tokens,
             cacheWrite: u.cache_creation_input_tokens,
@@ -127,6 +133,7 @@ export class ClaudeConversation {
             failure = classifyClaudeFailure(this.lastError, text);
           }
           this.lastError = undefined;
+          this.answeredBy = undefined;
           this.textBlocks = 0;
           this.events.onTurnEnd({ usage, failure });
         }
@@ -135,6 +142,7 @@ export class ClaudeConversation {
       if (!this.closed) {
         const text = err instanceof Error ? err.message : String(err);
         this.textBlocks = 0;
+        this.answeredBy = undefined;
         this.events.onTurnEnd({ usage: null, failure: classifyClaudeFailure(this.lastError, text) });
       }
     } finally {

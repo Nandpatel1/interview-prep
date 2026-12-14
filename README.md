@@ -2,7 +2,7 @@
 
 Mock interviews you practise **out loud**, running on your own computer. Claude is the interviewer: it asks, listens, follows up and draws on a board. You answer by voice (or by typing) while you sketch on a whiteboard or write code. Afterwards you get an honest scorecard, can talk it through with the interviewer, and it remembers your weak spots for next time.
 
-![A report: overall score ring, hire signal and summary, then a 1–5 score per skill](docs/screenshot.png)
+![Example report from the scripted test interview with an overall score and ratings per skill](docs/screenshot.png)
 
 - **Interview types:** resume-based, technology-specific, DSA / coding, LLD / machine coding, HLD / system design, database, behavioural, mixed.
 - **Voice:** push-to-talk (⌥ Space by default), with live captions. The interviewer speaks with a natural voice and you can interrupt it.
@@ -13,21 +13,21 @@ Mock interviews you practise **out loud**, running on your own computer. Claude 
 ## Requirements
 
 - **macOS or Linux** with **Node.js 24+** and a recent **Chrome** (or Safari).
-- **[Claude Code](https://docs.claude.com/en/docs/claude-code) installed and logged in** with a Claude Pro or Max plan. The interviewer runs on that subscription; there's no API key and no per-token bill.
-- **A Deepgram API key** for the voice. New accounts get **$200 of free credit**, roughly 300 interviews. Create one at [console.deepgram.com](https://console.deepgram.com).
-- A microphone and speakers (headphones are best).
+- **[Claude Code](https://docs.claude.com/en/docs/claude-code) installed and logged in** with your own Claude account. Interviews use your account's model access and usage limits.
+- **For voice**, use your own [Deepgram API key](https://console.deepgram.com), microphone and speakers or headphones. You can skip the voice checks and type your answers if you leave the key blank.
 
 ## Setup
 
 ```sh
-git clone <this repo> interview-prep && cd interview-prep
-npm install
+git clone https://github.com/Nandpatel1/interview-prep.git
+cd interview-prep
+npm ci
 cp .env.example .env          # then paste your key after DEEPGRAM_API_KEY=
 claude                        # only if Claude Code isn't logged in yet: log in, then exit
 npm run dev                   # open http://localhost:5173
 ```
 
-The first time you open it, a welcome screen checks everything (Claude login, Deepgram key, mic, speakers) and says how to fix anything that's off.
+The server creates the database on first launch. A fresh clone starts with the welcome screen, default settings and no interviews, reports or memory. The welcome screen checks your Claude login, Deepgram key, mic and speakers.
 
 ## Using it
 
@@ -49,22 +49,24 @@ Settings has the voice (with previews and speed), the push-to-talk key, your mic
 | **No sound from the interviewer**                       | Turn the volume up and check the output device; play the sound check again. If Deepgram is down the interviewer's replies still appear as text.                |
 | **⌥ Space types a character or does nothing**           | Another app may own that shortcut. Pick a different one in Settings → Push-to-talk.                                                                            |
 | **"Server offline"**                                    | The server isn't running. Start `npm run dev` again and watch its output for errors.                                                                           |
-| **Port already in use**                                 | Set `PORT=4318` in `.env` (the server), or stop the other app using 5173.                                                                                      |
+| **Port already in use**                                 | Run `PORT=4318 npm run dev` to change the API port for both the server and the web proxy, or stop the other app using 5173. |
 
 ## Your data
 
-Everything stays on this computer, in `data/` at the repo root (or `DATA_DIR` in `.env`):
+**Use a separate clone per person.** The app has one profile per data directory. Anyone using the same running server shares that profile. Keep the server local. On shared computers, use separate OS accounts for separate credentials and browser storage.
 
-- `data/app.db`: one SQLite file with interviews, transcripts, reports, memory, settings and usage.
-- `data/workspaces/`: your whiteboard and code files, one folder per interview.
+- `data/app.db` holds interviews, transcripts, reports, résumés, memory, settings and usage.
+- `data/workspaces/` holds your whiteboard and code files, one folder per interview.
+- The browser saves layout preferences locally. Claude Code manages its own login and session files outside the checkout.
 
-Settings → _Your data_ shows the size, exports everything as one JSON file, and can delete it all. Delete a single interview from History. `data/` and `.env` are git-ignored.
+Git ignores `.env`, `data/` and the default `interview-prep-YYYY-MM-DD.json` exports. Keep exports and personal documents outside the checkout, especially if you rename them. For custom storage, set `DATA_DIR` to a dedicated directory outside the repo. Reusing a populated directory loads its existing history.
+
+Settings → _Your data_ shows storage use and lets you export or delete interview data. The export includes résumé text, transcripts and workspace files. Deleting all interviews and memory keeps settings and usage totals. You can also delete a single interview from History.
 
 ## Privacy: what leaves your computer
 
-- **To Claude (Anthropic), through Claude Code:** the interview transcript, what you share from your workspace, your resume if you use one, and a short summary of past interviews from memory. This uses your own Claude account.
-- **To Deepgram:** your voice, only while you're recording (push-to-talk), and the interviewer's lines to be spoken. Deepgram's own data policy applies to it.
-- **Stays local:** everything else, including all stored data. The Deepgram key stays on the server and never reaches the browser. The whiteboard's fonts are served locally; there are no analytics or other third-party requests.
+- **Claude (Anthropic)** processes interview messages, workspace content the interviewer reads, résumé text you submit and relevant past interview context. It also generates reports and memory summaries.
+- **Deepgram** processes microphone audio during mic tests and recording, technical terms for transcription, and text for speech synthesis. The server also checks your key and requests your balance when permitted. The key stays on the server.
 
 ## Development
 

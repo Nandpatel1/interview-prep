@@ -1,9 +1,41 @@
+# Dependencies and build output
 node_modules/
 dist/
-data/
+*.tsbuildinfo
+coverage/
+
+# Local credentials and configuration
 .env
 .env.*
-!.env.example
+!/.env.example
+.envrc
+.npmrc
+.claude/
+.codex/
+CLAUDE.local.md
+
+# Interview data, including files under a custom DATA_DIR
+data/
+app.db*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+workspaces/
+voice-samples/
+spike/
+
+# Full data exports, including numbered copies from the browser
+interview-prep-????-??-??*.json*
+/exports/
+/reports/
+/resumes/
+
+# Local logs, browser traces and editor files
+*.log
 .DS_Store
 .playwright-mcp/
-*.tsbuildinfo
+playwright-report/
+test-results/
+.idea/
+.vscode/

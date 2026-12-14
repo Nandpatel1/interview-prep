@@ -37,7 +37,7 @@ import { LatencyOverlay } from '@/features/interview/components/LatencyOverlay';
 import { MicPermission, MicPicker } from '@/features/interview/components/MicSetup';
 import { ShortcutsDialog } from '@/features/interview/components/ShortcutsDialog';
 import { isTyping, ROOM_KEYS } from '@/features/interview/shortcuts';
-import { LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
+import { interviewerLabel, LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
 import { DEFAULT_WORKSPACE_SIZE, useWorkspaceLayout } from '@/features/workspace/layout';
 import { WorkspacePane } from '@/features/workspace/WorkspacePane';
 import { AfterInterview } from '@/features/report/AfterInterview';
@@ -338,6 +338,16 @@ function TopBar({
         </Tooltip>
         <span className="truncate text-sm font-medium">{title}</span>
         {!config.playground && <Badge>{LEVEL_LABELS[config.level]}</Badge>}
+        {config.interviewer && (
+          <span data-testid="room-interviewer" className="contents">
+            <Badge>
+              {/* The discussion keeps the model but runs at medium effort (F4.5). */}
+              {interviewerLabel(
+                mode === 'debrief' ? { ...config.interviewer, effort: 'medium' } : config.interviewer,
+              )}
+            </Badge>
+          </span>
+        )}
         {mode === 'debrief' && (
           <Badge tone="accent">
             <MessagesSquare size={12} /> Discussion

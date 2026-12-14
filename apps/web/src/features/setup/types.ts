@@ -9,7 +9,7 @@ import {
   Shuffle,
   type LucideIcon,
 } from 'lucide-react';
-import type { InterviewType, Level } from '@ip/shared';
+import type { Effort, InterviewType, Interviewer, InterviewerModel, Level } from '@ip/shared';
 
 export const TYPE_INFO: Record<InterviewType, { label: string; description: string; icon: LucideIcon }> = {
   resume: {
@@ -64,3 +64,26 @@ export const TECH_SUGGESTIONS = [
 ];
 
 export const DURATIONS = [15, 30, 45, 60] as const;
+
+/** Who takes the interview (setup screen, Settings default). */
+export const MODEL_LABELS: Record<InterviewerModel, string> = {
+  'claude-opus-5-5': 'Opus 5.5',
+  'claude-sonnet-5-5': 'Sonnet 5.5',
+};
+export const EFFORT_LABELS: Record<Effort, string> = { low: 'Low', medium: 'Medium', high: 'High' };
+
+export const MODEL_NOTES: Record<InterviewerModel, string> = {
+  'claude-opus-5-5':
+    'Best follow-up questions and judgement. Uses your Claude plan’s limits fastest; replies start a little later.',
+  'claude-sonnet-5-5':
+    'Faster replies and about half the plan usage per interview; a little less probing on hard follow-ups.',
+};
+export const EFFORT_NOTES: Record<Effort, string> = {
+  low: 'Quickest turn-around; fine for practice and voice drills.',
+  medium: 'Quick enough for conversation, and thinks about what to probe next. The default.',
+  high: 'Thinks longest before each reply. Noticeably slower to answer in a voice interview.',
+};
+
+/** e.g. "Opus 5.5 · Medium effort". */
+export const interviewerLabel = (i: Interviewer) =>
+  `${MODEL_LABELS[i.model]} · ${EFFORT_LABELS[i.effort]} effort`;

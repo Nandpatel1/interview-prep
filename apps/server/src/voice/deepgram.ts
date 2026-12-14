@@ -3,8 +3,8 @@ import WebSocket from 'ws';
 export const DEEPGRAM_WS = 'wss://api.deepgram.com/v1';
 
 /** Opens an authenticated Deepgram socket. The key goes in a header and is never logged. */
-export function openDeepgramSocket(apiKey: string, pathAndQuery: string): WebSocket {
-  return new WebSocket(`${DEEPGRAM_WS}${pathAndQuery}`, {
+export function openDeepgramSocket(apiKey: string, pathAndQuery: string, base = DEEPGRAM_WS): WebSocket {
+  return new WebSocket(`${base}${pathAndQuery}`, {
     headers: { Authorization: `Token ${apiKey}` },
   });
 }

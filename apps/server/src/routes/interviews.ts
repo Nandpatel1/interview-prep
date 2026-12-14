@@ -1,9 +1,17 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { INTERVIEW_TYPES, LEVELS, type InterviewConfig, type InterviewInfo } from '@ip/shared';
+import {
+  EFFORTS,
+  INTERVIEW_TYPES,
+  INTERVIEWER_MODELS,
+  LEVELS,
+  type InterviewConfig,
+  type InterviewInfo,
+} from '@ip/shared';
 import type { AppDeps } from '../app.js';
 import { repos as makeRepos } from '../db/repos/index.js';
 import { toInfo } from '../db/repos/interviews.js';
+import { defaultInterviewer } from '../interview/interviewer.js';
 
 const text = (max: number) =>
   z
@@ -22,6 +30,11 @@ const Create = z.object({
       tech: text(80),
       role: text(120),
       focus: text(300),
+      /** Who takes the interview; the Settings default when left out. */
+      interviewer: z
+        .object({ model: z.enum(INTERVIEWER_MODELS), effort: z.enum(EFFORTS) })
+        .strict()
+        .optional(),
     })
     .strict(),
 });
@@ -38,7 +51,11 @@ export const interviewRoutes =
         return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'invalid' });
       const c = parsed.data.config;
       if (c.type === 'tech' && !c.tech) return reply.code(400).send({ error: 'Pick a technology.' });
-      const config: InterviewConfig = { ...c };
+      // Stored with the interview, so a later Settings change never switches a live interviewer.
+      const config: InterviewConfig = {
+        ...c,
+        interviewer: c.interviewer ?? defaultInterviewer(r.settings.get()),
+      };
       if (c.type !== 'tech') delete config.tech;
       const resume = r.resumes.active();
       if (c.type === 'resume' && !resume) return reply.code(400).send({ error: 'Add a resume first.' });

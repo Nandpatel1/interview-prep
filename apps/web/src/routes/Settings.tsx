@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Download, FolderOpen } from 'lucide-react';
 import {
+  EFFORTS,
+  INTERVIEWER_MODELS,
   LEVELS,
   type AppSettings,
   type DataInfo,
@@ -16,24 +18,19 @@ import { api } from '@/lib/api';
 import { PageHeader } from '@/components/shell/AppShell';
 import { Button, Card, CardHeader, SegmentedControl, Spinner, Tooltip, useToast } from '@/components/ui';
 import { formatBytes, formatUsd } from '@/lib/format';
-import { DURATIONS, LEVEL_LABELS } from '@/features/setup/types';
+import {
+  DURATIONS,
+  EFFORT_LABELS,
+  EFFORT_NOTES,
+  LEVEL_LABELS,
+  MODEL_LABELS,
+  MODEL_NOTES,
+} from '@/features/setup/types';
 import { MicCheck, ServicesCheck } from '@/features/setup/ReadyCheck';
 import { VoicePicker } from '@/features/settings/VoicePicker';
 import { ShortcutRecorder } from '@/features/settings/ShortcutRecorder';
 import { DeleteAllDialog } from '@/features/settings/DeleteAllDialog';
 import { SettingsSkeleton } from '@/components/shell/Skeleton';
-
-const MODEL_NOTES: Record<InterviewerModel, string> = {
-  'claude-opus-5-5':
-    'Best follow-up questions and judgement. Uses your Claude plan’s limits fastest; replies start a little later.',
-  'claude-sonnet-5-5':
-    'Faster replies and about half the plan usage per interview; a little less probing on hard follow-ups.',
-};
-const EFFORT_NOTES: Record<Effort, string> = {
-  low: 'Quickest turn-around; fine for practice and voice drills.',
-  medium: 'The default: quick enough for conversation, thinks about what to probe next.',
-  high: 'Thinks longest before each reply. Noticeably slower to answer in a voice interview.',
-};
 
 /** `/settings` (F7.2): voice, push-to-talk, mic, defaults, interviewer model, services, data. */
 export default function Settings() {
@@ -161,31 +158,24 @@ export default function Settings() {
 
       <Card>
         <CardHeader
-          title="Interviewer model"
-          description="Runs on your Claude subscription through Claude Code. Scoring always uses Opus at high effort."
+          title="Default interviewer"
+          description="Pre-selected on the setup screen, where you can change it for each interview. Runs on your Claude subscription through Claude Code. Scoring always uses Opus at high effort."
         />
         <div className="grid gap-6 md:grid-cols-2">
           <Row label="Model" hint={MODEL_NOTES[settings.interviewerModel]}>
             <SegmentedControl<InterviewerModel>
-              ariaLabel="Interviewer model"
+              ariaLabel="Default interviewer model"
               value={settings.interviewerModel}
               onChange={(interviewerModel) => void save({ interviewerModel })}
-              options={[
-                { value: 'claude-opus-5-5', label: 'Opus 5.5' },
-                { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-              ]}
+              options={INTERVIEWER_MODELS.map((m) => ({ value: m, label: MODEL_LABELS[m] }))}
             />
           </Row>
           <Row label="Effort" hint={EFFORT_NOTES[settings.interviewerEffort]}>
             <SegmentedControl<Effort>
-              ariaLabel="Interviewer effort"
+              ariaLabel="Default interviewer effort"
               value={settings.interviewerEffort}
               onChange={(interviewerEffort) => void save({ interviewerEffort })}
-              options={[
-                { value: 'low', label: 'Low' },
-                { value: 'medium', label: 'Medium' },
-                { value: 'high', label: 'High' },
-              ]}
+              options={EFFORTS.map((e) => ({ value: e, label: EFFORT_LABELS[e] }))}
             />
           </Row>
         </div>

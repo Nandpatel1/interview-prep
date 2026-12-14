@@ -8,6 +8,8 @@
     "spike:claude": "tsx scripts/spike-claude.ts",
     "spike:deepgram": "tsx scripts/spike-deepgram.ts",
     "check:memory": "tsx scripts/memory-check.ts",
+    "check:interviewer": "tsx scripts/interviewer-check.ts",
+    "check:stt-gate": "tsx scripts/stt-gate-check.ts",
     "soak": "tsx scripts/soak.ts"
   },
   "dependencies": {

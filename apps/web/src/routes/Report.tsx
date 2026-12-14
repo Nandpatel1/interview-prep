@@ -17,7 +17,7 @@ import type { DimensionScore, QuestionReview, ReportResponse, TranscriptTurn } f
 import { api, ApiError } from '@/lib/api';
 import { cn } from '@/lib/cn';
 import { Badge, Button, Card, EmptyState, Spinner } from '@/components/ui';
-import { LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
+import { interviewerLabel, LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
 import { HirePill, ScoreRing, formatDuration } from '@/features/report/score';
 import { Markdown } from '@/features/workspace/board/Markdown';
 import { workspaceDefaults, type WorkspaceTab } from '@/features/workspace/layout';
@@ -300,6 +300,7 @@ function Header({ data, onDiscuss }: { data: ReportResponse; onDiscuss?: () => v
               {config.tech ? <span className="text-muted"> · {config.tech}</span> : null}
             </h1>
             <Badge>{LEVEL_LABELS[config.level]}</Badge>
+            {config.interviewer && <Badge>{interviewerLabel(config.interviewer)}</Badge>}
           </div>
           <p className="mt-2 text-[15px] text-muted">{facts.join(' · ')}</p>
         </div>

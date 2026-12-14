@@ -29,6 +29,13 @@ export const INTERVIEWER_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'] as co
 export type InterviewerModel = (typeof INTERVIEWER_MODELS)[number];
 export const EFFORTS = ['low', 'medium', 'high'] as const;
 export type Effort = (typeof EFFORTS)[number];
+/** Who runs the interview: chosen on the setup screen, fixed for that interview. */
+export interface Interviewer {
+  model: InterviewerModel;
+  effort: Effort;
+}
+/** Pre-selected on the setup screen until Settings says otherwise (plan README §2). */
+export const DEFAULT_INTERVIEWER: Interviewer = { model: 'claude-opus-5-5', effort: 'medium' };
 export const PTT_MODES = ['toggle', 'hold'] as const;
 /** toggle: press to start, press again to send · hold: talk while the key is held. */
 export type PttMode = (typeof PTT_MODES)[number];
@@ -85,6 +92,11 @@ export interface InterviewConfig {
   role?: string;
   /** Optional "Anything to focus on?". */
   focus?: string;
+  /**
+   * Model and effort of the live interviewer. Always set on interviews created since it was added;
+   * older ones fall back to the Settings default.
+   */
+  interviewer?: Interviewer;
   /** Set when the interview uses a resume (resume type, or mixed when one exists). */
   resumeId?: string;
   /** Phase 1 playground interview (`/interview/test`). */

@@ -72,6 +72,7 @@ export function MicCheck({
     sock.current?.close();
     sock.current = null;
     mic.current?.close();
+    mic.current = null;
   };
   useEffect(() => cleanup, []);
 
@@ -111,19 +112,23 @@ export function MicCheck({
     setCaption('');
     setState({ kind: 'starting' });
     await unlockAudio();
-    const ws = new WebSocket(
-      `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/mic-test`,
-    );
-    ws.binaryType = 'arraybuffer';
-    sock.current = ws;
-    mic.current = new MicCapture((pcm) => ws.readyState === WebSocket.OPEN && ws.send(pcm));
+    // Mic first, then the socket. The server says `ready` as soon as the socket connects, and the
+    // mic can take seconds to open (the first-run permission prompt): opening the socket first lost
+    // that message and left the check on "Starting the mic…" for good.
+    let ws: WebSocket | null = null;
+    const capture = new MicCapture((pcm) => ws?.readyState === WebSocket.OPEN && ws.send(pcm));
+    mic.current = capture;
     try {
-      await mic.current.open(deviceId);
+      await capture.open(deviceId);
     } catch (err) {
-      ws.close();
       setState({ kind: 'problem', text: micProblem((err as { kind?: string }).kind) });
       return;
     }
+    // Pressed again (or unmounted) while the mic was opening: this attempt is stale.
+    if (mic.current !== capture) return capture.close();
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/mic-test`);
+    ws.binaryType = 'arraybuffer';
+    sock.current = ws;
     let finished = false;
     ws.onmessage = (e: MessageEvent<string>) => {
       const m = JSON.parse(e.data) as MicTestServerMessage;

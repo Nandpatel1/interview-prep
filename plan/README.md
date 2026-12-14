@@ -29,7 +29,7 @@ A **local web app** for realistic mock interviews by voice.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Interviewer model | **Claude Opus 5.5 (`claude-opus-5-5`), effort `medium`** for live turns | User's choice. Medium keeps spoken replies quick. |
+| Interviewer model | **Chosen per interview on the setup screen**: Opus 5.5 or Sonnet 5.5, effort low / medium / high. Default **Opus 5.5 (`claude-opus-5-5`), effort `medium`** (changeable in Settings) | User's choice. Medium keeps spoken replies quick. |
 | Evaluation model | Opus 5.5, effort `high`, once per interview | Scoring quality matters, and it runs only once. |
 | Background work | **Haiku 5.5 (`claude-haiku-5-5`)** for summaries, compaction, memory | Cheap, and keeps Opus's context small. |
 | Claude access | **Claude Agent SDK** (`@anthropic-ai/claude-agent-sdk`) using the logged-in Claude Code subscription | Uses the user's subscription, not an API key. |
@@ -73,9 +73,9 @@ A **local web app** for realistic mock interviews by voice.
 - Phases 3–5 complete the product.
 - Memory (6) comes after evaluations exist, because it is built from them.
 
-## 5. Running heavy jobs on this Mac
+## 5. Running heavy jobs
 
-Long builds or anything CPU/memory-heavy must run through `headroom` (see `~/.claude/CLAUDE.md`), e.g. `headroom --mem 4G -- npm run build`. The dev server itself is light.
+If you have `headroom` installed, use it for heavy jobs such as `headroom --mem 4G -- npm run build`. Otherwise use the npm commands directly.
 
 ## 6. Glossary
 

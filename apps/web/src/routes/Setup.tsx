@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { ArrowLeft, ArrowRight, Mic } from 'lucide-react';
 import {
+  DEFAULT_INTERVIEWER,
+  EFFORTS,
   INTERVIEW_TYPES,
+  INTERVIEWER_MODELS,
   LEVELS,
   type AppSettings,
+  type Effort,
+  type InterviewerModel,
   type InterviewType,
   type Level,
   type Resume,
@@ -14,7 +19,17 @@ import { cn } from '@/lib/cn';
 import { unlockAudio } from '@/audio/context';
 import { PageHeader } from '@/components/shell/AppShell';
 import { Button, Card, Field, Input, Kbd, SegmentedControl, Spinner, useToast } from '@/components/ui';
-import { DURATIONS, LEVEL_LABELS, TECH_SUGGESTIONS, TYPE_INFO } from '@/features/setup/types';
+import {
+  DURATIONS,
+  EFFORT_LABELS,
+  EFFORT_NOTES,
+  interviewerLabel,
+  LEVEL_LABELS,
+  MODEL_LABELS,
+  MODEL_NOTES,
+  TECH_SUGGESTIONS,
+  TYPE_INFO,
+} from '@/features/setup/types';
 import { ResumePanel } from '@/features/setup/ResumePanel';
 import { MicCheck, ServicesCheck, SoundCheck } from '@/features/setup/ReadyCheck';
 
@@ -33,6 +48,8 @@ interface Draft {
   tech: string;
   role: string;
   focus: string;
+  model: InterviewerModel;
+  effort: Effort;
 }
 
 /** "Try it" and "Practice this" (F5.1, F5.4) open the setup screen with a type and a focus. */
@@ -57,7 +74,8 @@ export default function Setup() {
   const [resume, setResume] = useState<Resume | null | undefined>(undefined);
   const [starting, setStarting] = useState(false);
 
-  // Pre-fill: length and level from Settings (F7.2), the rest from the last interview, then the preset.
+  // Pre-fill: length, level and interviewer from Settings (F7.2), the rest from the last interview,
+  // then the preset.
   useEffect(() => {
     void Promise.all([api.lastConfig().catch(() => null), api.settings().catch(() => null)]).then(
       ([last, s]) => {
@@ -71,6 +89,8 @@ export default function Setup() {
           tech: last?.tech ?? '',
           role: last?.role ?? '',
           focus: preset ? (preset.focus ?? '') : (last?.focus ?? ''),
+          model: s?.interviewerModel ?? DEFAULT_INTERVIEWER.model,
+          effort: s?.interviewerEffort ?? DEFAULT_INTERVIEWER.effort,
         });
       },
     );
@@ -99,6 +119,7 @@ export default function Setup() {
         ...(draft.type === 'tech' ? { tech: draft.tech.trim() } : {}),
         role: draft.role.trim() || undefined,
         focus: draft.focus.trim() || undefined,
+        interviewer: { model: draft.model, effort: draft.effort },
       });
       navigate(`/interview/${iv.id}`, { state: { autostart: true } });
     } catch (err) {
@@ -236,6 +257,27 @@ export default function Setup() {
               </div>
             </div>
 
+            <div className="flex flex-col gap-2">
+              <span className="text-[13px] font-medium">Interviewer</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <SegmentedControl<InterviewerModel>
+                  ariaLabel="Interviewer model"
+                  value={draft.model}
+                  onChange={(model) => set({ model })}
+                  options={INTERVIEWER_MODELS.map((m) => ({ value: m, label: MODEL_LABELS[m] }))}
+                />
+                <SegmentedControl<Effort>
+                  ariaLabel="Interviewer effort"
+                  value={draft.effort}
+                  onChange={(effort) => set({ effort })}
+                  options={EFFORTS.map((e) => ({ value: e, label: EFFORT_LABELS[e] }))}
+                />
+              </div>
+              <p className="text-[13px] leading-relaxed text-muted">
+                {MODEL_NOTES[draft.model]} {EFFORT_NOTES[draft.effort]}
+              </p>
+            </div>
+
             <Field label="Target role or company" hint="optional">
               <Input
                 value={draft.role}
@@ -269,6 +311,9 @@ export default function Setup() {
                 {resume && (draft.type === 'resume' || draft.type === 'mixed') && ` · uses “${resume.name}”`}
               </p>
               {draft.focus.trim() && <p className="mt-2 text-sm text-muted">Focus: {draft.focus.trim()}</p>}
+              <p className="mt-2 text-sm text-muted" data-testid="summary-interviewer">
+                Interviewer: {interviewerLabel({ model: draft.model, effort: draft.effort })}
+              </p>
             </Card>
             <ServicesCheck />
             <MicCheck
