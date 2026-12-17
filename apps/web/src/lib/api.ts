@@ -1,6 +1,13 @@
 import type {
   AppSettings,
+  CardResult,
   CreateInterviewRequest,
+  CreateLessonRequest,
+  DueCard,
+  Flashcard,
+  LessonDetail,
+  LessonSuggestion,
+  LessonSummary,
   DashboardResponse,
   DataInfo,
   EvaluationStatus,
@@ -94,6 +101,15 @@ export const api = {
     }),
   updateResume: (id: string, p: ResumePatch) => request<Resume>('PATCH', `/resumes/${id}`, p),
   deleteResume: (id: string) => request<{ ok: true }>('DELETE', `/resumes/${id}`),
+
+  // Phase 8: lessons and flashcards.
+  createLesson: (req: CreateLessonRequest) => request<InterviewInfo>('POST', '/lessons', req),
+  lessons: () => request<LessonSummary[]>('GET', '/lessons'),
+  lesson: (id: string) => request<LessonDetail>('GET', `/lessons/${encodeURIComponent(id)}`),
+  lessonSuggestions: () => request<LessonSuggestion[]>('GET', '/lessons/suggestions'),
+  dueCards: () => request<DueCard[]>('GET', '/cards/due'),
+  reviewCard: (id: string, result: CardResult) =>
+    request<Flashcard>('POST', `/cards/${encodeURIComponent(id)}/review`, { result }),
 
   /** The saved voice, or a preview of `voice`/`speed` before saving (F7.2). */
   voiceSampleUrl: (preview?: { voice: string; speed: number }) =>

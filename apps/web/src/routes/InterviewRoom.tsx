@@ -1,18 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import {
-  ArrowLeft,
-  ChevronDown,
-  ChevronUp,
-  AudioLines,
-  Keyboard,
-  MessagesSquare,
-  Pause,
-  Play,
-  SendHorizontal,
-  Square,
-  VolumeX,
-} from 'lucide-react';
+import { ArrowLeft, Keyboard, MessagesSquare, Pause, Play, Square } from 'lucide-react';
 import type { InterviewInfo } from '@ip/shared';
 import {
   Badge,
@@ -20,7 +8,6 @@ import {
   Dialog,
   DialogClose,
   EmptyState,
-  Kbd,
   Spinner,
   SplitView,
   Tooltip,
@@ -32,7 +19,13 @@ import { usePushToTalk } from '@/features/interview/usePushToTalk';
 import type { InterviewClient, InterviewSnapshot } from '@/features/interview/client';
 import { Orb } from '@/features/interview/components/Orb';
 import { MicButton } from '@/features/interview/components/MicButton';
-import { TranscriptPanel } from '@/features/interview/components/TranscriptPanel';
+import {
+  Caption,
+  StatusLine,
+  TranscriptDrawer,
+  TypeInstead,
+  VoiceDownBanner,
+} from '@/features/interview/components/RoomParts';
 import { LatencyOverlay } from '@/features/interview/components/LatencyOverlay';
 import { MicPermission, MicPicker } from '@/features/interview/components/MicSetup';
 import { ShortcutsDialog } from '@/features/interview/components/ShortcutsDialog';
@@ -113,6 +106,11 @@ export default function InterviewRoom() {
     void client.startDebrief();
     void navigate(location.pathname, { replace: true, state: null });
   }, [client, wantDebrief, snap.connection, status, navigate, location.pathname]);
+
+  // A lesson opened at an interview URL goes to the lesson room.
+  useEffect(() => {
+    if (snap.interview?.kind === 'lesson') void navigate(`/lesson/${snap.interview.id}`, { replace: true });
+  }, [snap.interview, navigate]);
 
   if (snap.connection === 'missing') {
     return (
@@ -502,195 +500,5 @@ function PausedOverlay({ onResume }: { onResume: () => void }) {
         Resume
       </Button>
     </div>
-  );
-}
-
-// ---- conversation ---------------------------------------------------------------------------
-
-/** Deepgram failed (F7.4): say what still works. Disappears as soon as voice is back. */
-function VoiceDownBanner({ down }: { down: InterviewSnapshot['voiceDown'] }) {
-  if (!down.tts && !down.stt) return null;
-  const text =
-    down.tts && down.stt
-      ? 'Voice is unavailable right now. Keep going by typing; the interviewer’s replies appear as text.'
-      : down.stt
-        ? 'Speech-to-text isn’t working right now. Type your answers below; you can try the mic again any time.'
-        : 'The interviewer’s voice isn’t working right now. Their replies appear as text; you can still talk.';
-  return (
-    <div
-      role="status"
-      className="flex max-w-xl animate-slide-up items-start gap-2.5 rounded-control border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-left text-sm text-fg"
-    >
-      <AudioLines size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden />
-      {text}
-    </div>
-  );
-}
-
-function StatusLine({
-  snap,
-  ptt,
-  hold,
-  onStop,
-}: {
-  snap: InterviewSnapshot;
-  ptt: string;
-  hold: boolean;
-  onStop: () => void;
-}) {
-  const wrapping = snap.interview?.status === 'wrapping';
-  const text: Record<InterviewSnapshot['phase'], React.ReactNode> = {
-    idle: wrapping ? (
-      'Wrapping up…'
-    ) : (
-      <>
-        Your turn · {hold ? 'hold' : 'press'} <Kbd combo={ptt} className="mx-1 align-middle" /> to talk
-      </>
-    ),
-    recording: hold ? (
-      <>
-        Listening · release to send · <Kbd combo="Escape" className="mx-1 align-middle" /> to cancel
-      </>
-    ) : (
-      <>
-        Listening · <Kbd combo={ptt} className="mx-1 align-middle" /> to send ·{' '}
-        <Kbd combo="Escape" className="mx-1 align-middle" /> to cancel
-      </>
-    ),
-    transcribing: 'Transcribing…',
-    thinking: 'Interviewer is thinking…',
-    speaking: wrapping ? (
-      'Interviewer is wrapping up'
-    ) : (
-      <span className="inline-flex items-center gap-3">
-        Interviewer is speaking
-        <Button variant="ghost" size="sm" icon={<VolumeX size={14} />} onClick={onStop}>
-          Stop
-        </Button>
-      </span>
-    ),
-  };
-  return (
-    <p
-      className={cn(
-        'flex h-8 items-center text-sm',
-        snap.phase === 'recording' ? 'text-danger' : 'text-muted',
-      )}
-    >
-      {text[snap.phase]}
-    </p>
-  );
-}
-
-/** Live captions: what you're saying while recording, the interviewer's words while it speaks. */
-function Caption({ snap }: { snap: InterviewSnapshot }) {
-  const live = snap.phase === 'recording' || snap.phase === 'transcribing';
-  // Captions normally follow the audio. With the voice down (F7.4) there is no audio to follow,
-  // so show the interviewer's whole reply, and keep the last one up until the next.
-  const silent = snap.voiceDown.tts;
-  const lastReply = silent ? (snap.transcript.findLast((t) => t.role === 'interviewer')?.text ?? '') : '';
-  const text = live
-    ? snap.partial
-    : silent
-      ? (snap.streaming?.text ?? lastReply)
-      : snap.streaming
-        ? snap.streaming.text.slice(0, snap.streaming.shown)
-        : '';
-  return (
-    <p
-      aria-live="polite"
-      className={cn(
-        'max-w-2xl text-balance text-[19px] leading-relaxed transition-colors',
-        silent ? 'line-clamp-[8]' : 'line-clamp-4',
-        live ? 'text-muted italic' : 'text-fg',
-      )}
-    >
-      {text}
-    </p>
-  );
-}
-
-function TranscriptDrawer({
-  open,
-  onToggle,
-  snap,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  snap: InterviewSnapshot;
-}) {
-  return (
-    <div className="flex w-full flex-col items-center">
-      <button
-        onClick={onToggle}
-        aria-expanded={open}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-faint transition-colors hover:text-muted"
-      >
-        {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-        {open ? 'Hide transcript' : 'Show transcript'}
-        {!open && snap.transcript.length > 0 && (
-          <span className="text-faint">· {snap.transcript.length}</span>
-        )}
-      </button>
-      {open && (
-        <div className="mt-2 flex max-h-[30vh] w-full animate-slide-up flex-col rounded-card border border-line bg-panel/60">
-          <TranscriptPanel turns={snap.transcript} streaming={snap.streaming} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function TypeInstead({
-  disabled,
-  forceOpen,
-  onSend,
-}: {
-  disabled: boolean;
-  forceOpen: boolean;
-  onSend: (text: string) => Promise<boolean>;
-}) {
-  const [opened, setOpen] = useState(false);
-  const [text, setText] = useState('');
-  const open = opened || forceOpen;
-  if (!open) {
-    return (
-      <button
-        onClick={() => setOpen(true)}
-        className="inline-flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-faint transition-colors hover:text-muted"
-      >
-        <Keyboard size={14} aria-hidden /> Type instead
-      </button>
-    );
-  }
-  const submit = async () => {
-    if (await onSend(text)) setText('');
-  };
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-      className="flex w-full max-w-xl animate-slide-up items-center gap-2 rounded-control border border-line bg-raised p-1.5 pl-4 shadow-raised focus-within:border-accent/50"
-    >
-      <input
-        autoFocus
-        aria-label="Your answer"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => e.key === 'Escape' && (setOpen(false), e.stopPropagation())}
-        placeholder="Type your answer and press Enter"
-        className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-faint"
-      />
-      <Button
-        type="submit"
-        variant="primary"
-        size="sm"
-        disabled={disabled || !text.trim()}
-        aria-label="Send"
-        icon={<SendHorizontal size={14} />}
-      />
-    </form>
   );
 }

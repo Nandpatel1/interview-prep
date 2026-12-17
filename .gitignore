@@ -30,6 +30,7 @@ interview-prep-????-??-??*.json*
 /exports/
 /reports/
 /resumes/
+/output/
 
 # Local logs, browser traces and editor files
 *.log

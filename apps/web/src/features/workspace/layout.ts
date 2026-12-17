@@ -29,7 +29,10 @@ export function workspaceDefaults(config: Pick<InterviewConfig, 'type'>): Worksp
 
 /** Right pane's share of the room's width. */
 export const DEFAULT_WORKSPACE_SIZE = 0.56;
+/** Lessons (F8.5): the board is the stage, so it gets more room. */
+export const DEFAULT_LESSON_BOARD_SIZE = 0.62;
 const SIZE_KEY = 'ip.workspace.size';
+const LESSON_SIZE_KEY = 'ip.lesson.size';
 const roomKey = (id: string) => `ip.workspace.${id}`;
 
 function read<T>(key: string): T | null {
@@ -50,22 +53,35 @@ interface RoomState {
  * Workspace layout for one interview room. The pane size is one global preference; collapsed and
  * the open tab are remembered per interview (first visit: the interview type's defaults).
  */
-export function useWorkspaceLayout(interviewId: string, config: Pick<InterviewConfig, 'type'>) {
-  const defaults = workspaceDefaults(config);
+export function useWorkspaceLayout(
+  interviewId: string,
+  config: Pick<InterviewConfig, 'type'>,
+  opts: { lesson?: boolean } = {},
+) {
+  // Lessons: the board opens first; whiteboard and files are one tab away for practice.
+  const defaults: WorkspaceDefaults = opts.lesson ? { mode: 'whiteboard', collapsed: false } : workspaceDefaults(config);
+  const sizeKey = opts.lesson ? LESSON_SIZE_KEY : SIZE_KEY;
   const [size, setSizeState] = useState(() => {
-    const v = read<number>(SIZE_KEY);
-    return typeof v === 'number' && v > 0 && v < 1 ? v : DEFAULT_WORKSPACE_SIZE;
+    const v = read<number>(sizeKey);
+    return typeof v === 'number' && v > 0 && v < 1
+      ? v
+      : opts.lesson
+        ? DEFAULT_LESSON_BOARD_SIZE
+        : DEFAULT_WORKSPACE_SIZE;
   });
   const [room, setRoom] = useState<RoomState>(() => ({
     collapsed: defaults.collapsed,
-    tab: 'workspace',
+    tab: opts.lesson ? 'board' : 'workspace',
     ...read<Partial<RoomState>>(roomKey(interviewId)),
   }));
 
-  const setSize = useCallback((v: number) => {
-    setSizeState(v);
-    localStorage.setItem(SIZE_KEY, JSON.stringify(v));
-  }, []);
+  const setSize = useCallback(
+    (v: number) => {
+      setSizeState(v);
+      localStorage.setItem(sizeKey, JSON.stringify(v));
+    },
+    [sizeKey],
+  );
 
   const update = useCallback(
     (patch: Partial<RoomState>) =>

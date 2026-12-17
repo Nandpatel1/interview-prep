@@ -22,8 +22,17 @@ export const INTERVIEW_STATUSES = [
   'report',
   'debrief',
   'closed',
+  /** A lesson in progress (Phase 8). Lessons go setup → lesson → closed ⇄ lesson. */
+  'lesson',
 ] as const;
 export type InterviewStatus = (typeof INTERVIEW_STATUSES)[number];
+
+/** A row in `interviews` is a mock interview or a lesson (Phase 8). */
+export const INTERVIEW_KINDS = ['interview', 'lesson'] as const;
+export type InterviewKind = (typeof INTERVIEW_KINDS)[number];
+
+/** Which conversation a turn, board item or usage row belongs to. */
+export type SessionPhase = 'interview' | 'debrief' | 'lesson';
 
 export const INTERVIEWER_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'] as const;
 export type InterviewerModel = (typeof INTERVIEWER_MODELS)[number];
@@ -101,11 +110,73 @@ export interface InterviewConfig {
   resumeId?: string;
   /** Phase 1 playground interview (`/interview/test`). */
   playground?: boolean;
+  /** Set on lessons (Phase 8): what to teach. `durationMin` is the lesson's target length. */
+  lesson?: LessonSpec;
+}
+
+// ---- lessons (Phase 8) ----------------------------------------------------------------------
+
+/** How well the learner already knows the topic. */
+export const LESSON_KNOWN = ['new', 'basics', 'solid'] as const;
+export type LessonKnown = (typeof LESSON_KNOWN)[number];
+/** Why they want to learn it. */
+export const LESSON_GOALS = ['interview', 'understand', 'refresh'] as const;
+export type LessonGoal = (typeof LESSON_GOALS)[number];
+
+export interface LessonSpec {
+  topic: string;
+  known: LessonKnown;
+  goal: LessonGoal;
+  /** Optional "anything specific?". */
+  focus?: string;
+  /** The interview this lesson follows up on ("Teach me" on a report). */
+  sourceInterviewId?: string;
+}
+
+/** The roadmap the teacher keeps up to date (`lesson_plan`). `current` is 0-based. */
+export interface LessonPlan {
+  steps: string[];
+  current: number;
+}
+
+/** Buttons the learner can press while being taught (F8.4). */
+export const LESSON_REACTIONS = ['lost', 'slower', 'example', 'deeper', 'got_it', 'quiz'] as const;
+export type LessonReaction = (typeof LESSON_REACTIONS)[number];
+
+/** One frame of a step-by-step walkthrough on the board. */
+export interface WalkthroughFrame {
+  caption: string;
+  kind: 'code' | 'mermaid' | 'text' | 'table';
+  content: string;
+  language?: string;
+  /** Code: line numbers (1-based). Flowcharts: node ids. */
+  highlight?: (string | number)[];
+}
+
+/** A multiple-choice check on the board. `picked` is set once the learner answers. */
+export interface QuizContent {
+  question: string;
+  options: string[];
+  answer: number;
+  explain: string;
+  picked?: number;
+}
+
+/** A flashcard from a lesson (F8.6). Leitner box 1–5. */
+export interface Flashcard {
+  id: string;
+  lessonId: string;
+  front: string;
+  back: string;
+  box: number;
+  dueAt: string;
 }
 
 /** Interview as the browser sees it. */
 export interface InterviewInfo {
   id: string;
+  /** 'lesson' for Phase 8 lessons. */
+  kind: InterviewKind;
   config: InterviewConfig;
   status: InterviewStatus;
   createdAt: string;
@@ -132,13 +203,16 @@ export interface Resume {
 }
 
 /** What the interviewer can put on the board (F3.2). */
-export const BOARD_KINDS = ['code', 'text', 'mermaid', 'table'] as const;
+export const BOARD_KINDS = ['code', 'text', 'mermaid', 'table', 'walkthrough', 'quiz', 'demo'] as const;
+/** What the interviewer can show with show_on_board; the rest are lesson tools (Phase 8). */
+export const SIMPLE_BOARD_KINDS = ['code', 'text', 'mermaid', 'table'] as const;
 export type BoardKind = (typeof BOARD_KINDS)[number];
 
 export interface BoardItem {
   id: string;
   kind: BoardKind;
   title: string;
+  /** Plain text for code/text/mermaid/table; JSON for walkthrough (frames) and quiz; HTML for demo. */
   content: string;
   language?: string;
   createdAt: string;

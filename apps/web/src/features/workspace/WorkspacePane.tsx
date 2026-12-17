@@ -16,7 +16,7 @@ import type { BoardItem, InterviewConfig } from '@ip/shared';
 import { Badge, Button, Kbd, SegmentedControl, Tooltip, useToast } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { matchesShortcut } from '@/lib/shortcut';
-import { Board } from './board/Board';
+import { Board, type BoardLesson } from './board/Board';
 import { FilesWorkspace } from './FilesWorkspace';
 import { WorkspaceFiles } from './files';
 import { findLang } from './languages';
@@ -65,6 +65,8 @@ export function WorkspacePane({
   readOnly = false,
   canShare = false,
   onShare,
+  boardLesson,
+  audience = 'the interviewer',
 }: {
   interviewId: string;
   config: Pick<InterviewConfig, 'type' | 'tech'>;
@@ -77,6 +79,10 @@ export function WorkspacePane({
   readOnly?: boolean;
   canShare?: boolean;
   onShare?: () => void;
+  /** Lessons (Phase 8): cues, pending demos, quizzes, "ask about this". */
+  boardLesson?: BoardLesson;
+  /** Who Share sends your work to. */
+  audience?: string;
 }) {
   const toast = useToast();
   const onError = useCallback((m: string) => toast.show({ tone: 'warning', title: m }), [toast]);
@@ -210,7 +216,7 @@ export function WorkspacePane({
               <Tooltip
                 content={
                   <>
-                    Let the interviewer look at your work <Kbd combo={SHARE_KEY} className="ml-1" />
+                    Let {audience} look at your work <Kbd combo={SHARE_KEY} className="ml-1" />
                   </>
                 }
               >
@@ -249,7 +255,11 @@ export function WorkspacePane({
           forceMount
           className="min-h-0 flex-1 overflow-y-auto outline-none data-[state=inactive]:hidden"
         >
-          <Board items={board} onOpenInEditor={readOnly ? undefined : (i) => void openInEditor(i)} />
+          <Board
+            items={board}
+            onOpenInEditor={readOnly ? undefined : (i) => void openInEditor(i)}
+            lesson={boardLesson}
+          />
         </Tabs.Content>
         <Tabs.Content
           value="workspace"

@@ -219,7 +219,7 @@ function InterviewTable({ rows }: { rows: UsageResponse['interviews'] }) {
                   <td className="py-3 pl-6 pr-3 text-muted">
                     <button
                       aria-expanded={expanded}
-                      aria-label={`Show usage split for ${TYPE_INFO[r.type].label}, ${longDate(r.at)}`}
+                      aria-label={`Show usage split for ${r.lesson !== undefined ? `lesson ${r.lesson}` : TYPE_INFO[r.type].label}, ${longDate(r.at)}`}
                       className="inline-flex cursor-pointer items-center gap-1.5"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -235,12 +235,20 @@ function InterviewTable({ rows }: { rows: UsageResponse['interviews'] }) {
                   </td>
                   <td className="py-3 pl-6 pr-3">
                     <Link
-                      to={`/report/${r.interviewId}`}
+                      to={r.lesson !== undefined ? `/lesson/${r.interviewId}` : `/report/${r.interviewId}`}
                       onClick={(e) => e.stopPropagation()}
                       className="text-fg hover:text-accent"
                     >
-                      {TYPE_INFO[r.type].label}
-                      {r.tech && <span className="text-muted"> · {r.tech}</span>}
+                      {r.lesson !== undefined ? (
+                        <>
+                          Lesson<span className="text-muted"> · {r.lesson}</span>
+                        </>
+                      ) : (
+                        <>
+                          {TYPE_INFO[r.type].label}
+                          {r.tech && <span className="text-muted"> · {r.tech}</span>}
+                        </>
+                      )}
                     </Link>
                   </td>
                   <Num v={formatCount(sum(t, allInput))} />

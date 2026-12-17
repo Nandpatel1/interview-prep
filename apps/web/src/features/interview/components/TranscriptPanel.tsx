@@ -7,9 +7,12 @@ import type { StreamingReply } from '../client';
 export function TranscriptPanel({
   turns,
   streaming,
+  who = 'Interviewer',
 }: {
   turns: TranscriptTurn[];
   streaming: StreamingReply | null;
+  /** The other speaker's label ("Interviewer", or the teacher's name in a lesson). */
+  who?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -37,9 +40,9 @@ export function TranscriptPanel({
       ) : (
         <ol className="flex flex-col gap-5">
           {visible.map((t) => (
-            <Line key={t.id} role={t.role} text={t.text} interrupted={t.interrupted} />
+            <Line key={t.id} role={t.role} who={who} text={t.text} interrupted={t.interrupted} />
           ))}
-          {tail && <Line role="interviewer" text={tail} live />}
+          {tail && <Line role="interviewer" who={who} text={tail} live />}
         </ol>
       )}
     </div>
@@ -48,11 +51,13 @@ export function TranscriptPanel({
 
 function Line({
   role,
+  who,
   text,
   interrupted,
   live,
 }: {
   role: TranscriptTurn['role'];
+  who: string;
   text: string;
   interrupted?: boolean;
   live?: boolean;
@@ -64,7 +69,7 @@ function Line({
       data-testid={you ? 'candidate-turn' : live ? 'interviewer-live' : 'interviewer-turn'}
     >
       <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider">
-        <span className={you ? 'text-muted' : 'text-accent'}>{you ? 'You' : 'Interviewer'}</span>
+        <span className={you ? 'text-muted' : 'text-accent'}>{you ? 'You' : who}</span>
         {interrupted && <span className="text-faint normal-case tracking-normal">· cut off</span>}
       </div>
       <p className={cn('whitespace-pre-wrap text-[14px] leading-relaxed', you ? 'text-muted' : 'text-fg')}>

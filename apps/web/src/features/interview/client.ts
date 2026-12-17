@@ -7,6 +7,9 @@ import {
   type BoardItem,
   type ClientMessage,
   type ErrorCode,
+  type LessonPlan,
+  type LessonReaction,
+  type PendingBoardItem,
   type ServerMessage,
   type TranscriptTurn,
   type TurnMetrics,
@@ -48,6 +51,15 @@ export interface InterviewSnapshot {
   evaluation: EvaluationStatus;
   /** Deepgram failed (F7.4): voice output and/or input is down; cleared when it works again. */
   voiceDown: { tts: boolean; stt: boolean };
+  /** Lessons (Phase 8): the roadmap, demos being built, and the notes written at the end. */
+  plan: LessonPlan | null;
+  pending: PendingBoardItem[];
+  lessonNotes: 'writing' | 'done' | 'failed' | null;
+  /**
+   * The walkthrough frame the teacher is talking about right now (`[step N]` cues, applied in time
+   * with the voice). `seq` changes with every cue, so the board can react to repeats.
+   */
+  focus: { itemId: string; step: number; seq: number } | null;
 }
 
 export interface Notice {
@@ -95,7 +107,13 @@ export class InterviewClient {
     seeded: null,
     evaluation: { state: 'pending' },
     voiceDown: { tts: false, stt: false },
+    plan: null,
+    pending: [],
+    lessonNotes: null,
+    focus: null,
   };
+  /** Cues waiting for the voice to reach them. */
+  private cues: { replyId: number; at: number; itemId: string; step: number }[] = [];
 
   constructor(
     readonly interviewId: string,
@@ -195,7 +213,24 @@ export class InterviewClient {
           clock: { ...msg.clock, at: performance.now() },
           board: msg.board,
           evaluation: msg.evaluation,
+          ...(msg.lesson ? { plan: msg.lesson.plan, pending: msg.lesson.pending } : {}),
         });
+        break;
+      case 'board.updated':
+        this.set({ board: this.snap.board.map((b) => (b.id === msg.item.id ? msg.item : b)) });
+        break;
+      case 'board.cue':
+        this.cues.push(msg);
+        this.tickReveal();
+        break;
+      case 'board.pending':
+        this.set({ pending: msg.pending });
+        break;
+      case 'lesson.plan':
+        this.set({ plan: msg.plan });
+        break;
+      case 'lesson.notes':
+        this.set({ lessonNotes: msg.state });
         break;
       case 'evaluation':
         this.set({ evaluation: msg.evaluation });
@@ -330,10 +365,26 @@ export class InterviewClient {
     this.set({ metrics: [...this.snap.metrics, done].slice(-MAX_METRICS) });
   }
 
+  /** Applies walkthrough cues the voice has reached (or that belong to a reply no longer playing). */
+  private applyCues() {
+    if (!this.cues.length) return;
+    const s = this.snap.streaming;
+    const due = this.cues.filter((c) => !s || c.replyId !== s.replyId || c.at <= s.shown);
+    if (!due.length) return;
+    this.cues = this.cues.filter((c) => !due.includes(c));
+    const last = due.at(-1)!;
+    this.set({ focus: { itemId: last.itemId, step: last.step, seq: (this.snap.focus?.seq ?? 0) + 1 } });
+  }
+
+  /** The learner cut in: cues the teacher never got to are dropped, not jumped to. */
+  private dropCues() {
+    this.cues = [];
+  }
+
   /** Reveal interviewer text roughly as fast as it is spoken. */
   private tickReveal() {
     const s = this.snap.streaming;
-    if (!s) return;
+    if (!s) return this.applyCues();
     const len = s.text.length;
     const target = this.player.playing
       ? Math.min(len, Math.ceil(this.player.position * REVEAL_CHARS_PER_S) + 12)
@@ -350,6 +401,7 @@ export class InterviewClient {
     }
     if (s.done && shown >= len) this.set({ streaming: null });
     else if (shown !== s.shown) this.set({ streaming: { ...s, shown } });
+    this.applyCues();
   }
 
   // ---- push-to-talk -----------------------------------------------------------------------
@@ -381,7 +433,9 @@ export class InterviewClient {
   /** Talking is possible before the interview is over (not paused), and in the discussion. */
   get canTalk(): boolean {
     const s = this.snap.interview?.status;
-    return this.snap.connection === 'open' && (s === 'live' || s === 'connecting' || s === 'debrief');
+    return (
+      this.snap.connection === 'open' && (s === 'live' || s === 'connecting' || s === 'debrief' || s === 'lesson')
+    );
   }
 
   /** Elapsed interview time right now (interpolated between server updates). */
@@ -444,6 +498,7 @@ export class InterviewClient {
     if (!this.mic.isOpen && !(await this.enableMic())) return;
     await unlockAudio();
     this.player.stop(); // barge-in: silence the interviewer immediately
+    this.dropCues();
     const s = this.snap.streaming;
     this.set({
       phase: 'recording',
@@ -472,6 +527,7 @@ export class InterviewClient {
 
   stopSpeaking() {
     this.player.stop();
+    this.dropCues();
     this.send({ type: 'tts.stop' });
     const s = this.snap.streaming;
     this.set({ phase: 'idle', streaming: s ? { ...s, shown: s.text.length, done: true } : null });
@@ -486,6 +542,28 @@ export class InterviewClient {
     this.send({ type: 'text.answer', text: t });
     this.set({ phase: 'thinking' });
     return true;
+  }
+
+  // ---- lessons (Phase 8) ------------------------------------------------------------------
+
+  /** A reaction chip: cuts the teacher off, like a raised hand (F8.4). */
+  async react(reaction: LessonReaction) {
+    if (!this.canTalk || this.snap.phase === 'recording') return;
+    await unlockAudio();
+    this.player.stop();
+    this.dropCues();
+    const s = this.snap.streaming;
+    this.send({ type: 'lesson.react', reaction });
+    this.set({ phase: 'thinking', streaming: s ? { ...s, shown: s.text.length, done: true } : null });
+  }
+
+  answerQuiz(itemId: string, choice: number) {
+    this.send({ type: 'quiz.answer', itemId, choice });
+  }
+
+  /** "Ask about this": the next thing you say is about this board item (null to clear). */
+  point(itemId: string | null, step?: number) {
+    this.send({ type: 'board.point', itemId, ...(step !== undefined ? { step } : {}) });
   }
 
   dispose() {

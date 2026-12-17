@@ -1,12 +1,12 @@
 import type { Database } from 'better-sqlite3';
 import { newId } from '../id.js';
-import type { TranscriptTurn } from '@ip/shared';
+import type { SessionPhase, TranscriptTurn } from '@ip/shared';
 
 export interface NewTurn {
   interviewId: string;
   role: 'candidate' | 'interviewer' | 'system';
   text: string;
-  phase?: 'interview' | 'debrief';
+  phase?: SessionPhase;
   startedAt: string;
   endedAt?: string | null;
   usage?: unknown;
@@ -55,7 +55,7 @@ export function turnsRepo(db: Database) {
     /** Every turn of one phase including system notes, oldest first (compaction, evaluation). */
     log(
       interviewId: string,
-      phase: 'interview' | 'debrief' = 'interview',
+      phase: SessionPhase = 'interview',
     ): { role: NewTurn['role']; text: string }[] {
       return db
         .prepare<[string, string], { role: NewTurn['role']; text: string }>(
@@ -65,7 +65,7 @@ export function turnsRepo(db: Database) {
         .all(interviewId, phase);
     },
     /** Candidate + interviewer turns of one phase for the transcript panel, oldest first. */
-    transcript(interviewId: string, phase: 'interview' | 'debrief' = 'interview'): TranscriptTurn[] {
+    transcript(interviewId: string, phase: SessionPhase = 'interview'): TranscriptTurn[] {
       return db
         .prepare<[string, string], Raw>(
           `SELECT id, role, text, interrupted FROM turns

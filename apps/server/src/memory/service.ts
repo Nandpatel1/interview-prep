@@ -227,7 +227,11 @@ export class MemoryService {
     const lines: string[] = [];
     let used = 0;
     for (const h of hits) {
-      const head = `[${h.at.slice(0, 10)} · ${TYPE_LABELS[h.type]} · ${SOURCE_LABEL[h.source] ?? h.source}]`;
+      // Lesson notes (Phase 8) say what the candidate studied, not how an interview went.
+      const head =
+        h.source === 'lesson'
+          ? `[${h.at.slice(0, 10)} · lesson notes]`
+          : `[${h.at.slice(0, 10)} · ${TYPE_LABELS[h.type]} · ${SOURCE_LABEL[h.source] ?? h.source}]`;
       let line = `${head} ${h.snippet.replace(/\s+/g, ' ').trim()}`;
       const room = (RECALL_MAX_TOKENS - used) * 4;
       if (room < 80) break;

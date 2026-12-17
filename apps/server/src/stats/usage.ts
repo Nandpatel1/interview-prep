@@ -94,8 +94,10 @@ export function usageReport(db: Database, opts: { startUsd: number; now?: number
     perInterview.set(g.interview_id, t);
   }
   const meta = db
-    .prepare<[], { id: string; type: string; tech: string | null; at: string }>(
-      `SELECT id, type, json_extract(config_json, '$.tech') AS tech, COALESCE(started_at, created_at) AS at
+    .prepare<[], { id: string; type: string; tech: string | null; lesson: string | null; at: string }>(
+      `SELECT id, type, json_extract(config_json, '$.tech') AS tech,
+              CASE WHEN kind = 'lesson' THEN json_extract(config_json, '$.lesson.topic') END AS lesson,
+              COALESCE(started_at, created_at) AS at
          FROM interviews`,
     )
     .all()
@@ -117,6 +119,7 @@ export function usageReport(db: Database, opts: { startUsd: number; now?: number
         interviewId: m.id,
         type: m.type as InterviewType,
         ...(m.tech ? { tech: m.tech } : {}),
+        ...(m.lesson !== null ? { lesson: m.lesson } : {}),
         at: m.at,
         totals: finish(perInterview.get(m.id)!),
       }))

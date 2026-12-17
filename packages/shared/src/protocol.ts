@@ -7,7 +7,14 @@
  *   server → client: TTS audio with a 9-byte header (see encodeAudioFrame), PCM @ 24 kHz.
  */
 
-import type { BoardItem, ClockState, EvaluationStatus, InterviewInfo } from './domain.js';
+import type {
+  BoardItem,
+  ClockState,
+  EvaluationStatus,
+  InterviewInfo,
+  LessonPlan,
+  LessonReaction,
+} from './domain.js';
 
 export const MIC_SAMPLE_RATE = 16_000;
 export const TTS_SAMPLE_RATE = 24_000;
@@ -31,6 +38,12 @@ export type ClientMessage =
   | { type: 'debrief.start' }
   /** "End discussion" button. */
   | { type: 'debrief.end' }
+  /** Lessons (F8.4): a reaction chip ("I'm lost", "Quiz me"…). Cuts the teacher in like a raised hand. */
+  | { type: 'lesson.react'; reaction: LessonReaction }
+  /** The learner clicked an option of a quiz on the board. */
+  | { type: 'quiz.answer'; itemId: string; choice: number }
+  /** "Ask about this": the next message is about this board item (null clears it). */
+  | { type: 'board.point'; itemId: string | null; step?: number }
   | { type: 'tts.stop' };
 
 /** Per-turn latency breakdown in ms (F1.8). `null` = stage didn't happen (e.g. typed answer). */
@@ -64,6 +77,8 @@ export type ServerMessage =
       board: BoardItem[];
       /** Only meaningful once the interview is over (Phase 4). */
       evaluation: EvaluationStatus;
+      /** Lessons only: the roadmap, and demos still being built. */
+      lesson?: { plan: LessonPlan | null; pending: PendingBoardItem[] };
     }
   /** The evaluation of this interview started, failed or finished (F4.1). */
   | { type: 'evaluation'; evaluation: EvaluationStatus }
@@ -73,6 +88,19 @@ export type ServerMessage =
   | { type: 'clock'; clock: ClockState }
   /** The interviewer put something on the board (F3.2). */
   | { type: 'board.item'; item: BoardItem }
+  /** A board item changed (a quiz was answered). */
+  | { type: 'board.updated'; item: BoardItem }
+  /**
+   * Show step `step` (0-based) of walkthrough `itemId` once the voice reaches character `at` of
+   * reply `replyId` (F8.3). Sent when the teacher writes a `[step N]` cue.
+   */
+  | { type: 'board.cue'; replyId: number; at: number; itemId: string; step: number }
+  /** Something is being built for the board (an interactive demo), or failed to build. */
+  | { type: 'board.pending'; pending: PendingBoardItem[] }
+  /** The lesson's roadmap changed. */
+  | { type: 'lesson.plan'; plan: LessonPlan }
+  /** Lesson notes and flashcards after the lesson: being written, or ready. */
+  | { type: 'lesson.notes'; state: 'writing' | 'done' | 'failed' }
   /** The interviewer created starter files (F3.6). */
   | { type: 'workspace.seeded'; paths: string[] }
   /** Share acknowledged: sent to the interviewer now, or with the candidate's next answer. */
@@ -86,6 +114,13 @@ export type ServerMessage =
   | { type: 'tts.done'; replyId: number }
   | { type: 'turn.metrics'; metrics: TurnMetrics }
   | { type: 'error'; code: ErrorCode; message: string; fatal?: boolean };
+
+/** A board item that is still being made (a demo), shown as a placeholder. */
+export interface PendingBoardItem {
+  key: string;
+  title: string;
+  state: 'building' | 'failed';
+}
 
 export type ErrorCode =
   | 'claude_not_logged_in'

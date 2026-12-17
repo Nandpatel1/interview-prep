@@ -10,11 +10,14 @@ import { InterviewSession } from './session.js';
 import { buildSystemPrompt, usesResume } from './prompt.js';
 import { interviewTools, toolGuide, TOOL_SERVER } from './tools.js';
 import { InterviewWorkspace } from '../workspace/service.js';
-import { fakeConversation, fakeStt, fakeTts } from '../fake/providers.js';
+import { fakeConversation, fakeLessonConversation, fakeStt, fakeTts } from '../fake/providers.js';
 import type { EvaluationService } from '../evaluation/service.js';
 import { buildDebriefPrompt } from '../evaluation/debrief.js';
 import { interviewerFor } from './interviewer.js';
 import type { MemoryService } from '../memory/service.js';
+import type { LessonService } from '../lesson/service.js';
+import { buildLessonPrompt, memoryNote, sourceExcerpt } from '../lesson/prompt.js';
+import type { InterviewRow } from '../db/repos/interviews.js';
 
 /** Sessions stay alive this long after the browser disconnects (reloads, network blips). */
 const IDLE_DISPOSE_MS = 10 * 60_000;
@@ -34,6 +37,7 @@ export class SessionRegistry {
     private readonly oneShot: OneShot = runOneShot,
     private readonly evaluations?: EvaluationService,
     private readonly memory?: MemoryService,
+    private readonly lessons?: LessonService,
   ) {
     this.repos = makeRepos(db);
     // Fake voice/Claude only for the end-to-end test (F7.7).
@@ -64,6 +68,58 @@ export class SessionRegistry {
     });
   }
 
+  /**
+   * The teacher's system prompt (F8.2): built from the lesson's own settings, the memory note
+   * stored when it was first opened, and the scorecard of the interview it follows up on. All
+   * fixed once the lesson exists, so the prompt is the same bytes every turn (cache, resume).
+   */
+  private lessonPrompt(row: InterviewRow): string {
+    const spec = row.config.lesson!;
+    let source = '';
+    if (spec.sourceInterviewId) {
+      const from = this.repos.interviews.get(spec.sourceInterviewId);
+      const evaluation = this.repos.evaluations.get(spec.sourceInterviewId);
+      if (from && evaluation && !evaluation.report.insufficient)
+        source = sourceExcerpt(evaluation.report, from.config, from.startedAt ?? from.createdAt);
+    }
+    return buildLessonPrompt({
+      spec,
+      durationMin: row.config.durationMin,
+      level: row.config.level,
+      toolGuide: toolGuide(row.config.type, 'lesson'),
+      memory: this.lessonMemory(row),
+      source,
+    });
+  }
+
+  /**
+   * What memory knows that matters for this topic: the profile, related weak spots and earlier
+   * lessons on similar topics. Built once, before the lesson starts, and stored (`brief_md`).
+   */
+  private lessonMemory(row: InterviewRow): string {
+    if (row.briefMd !== null) return row.briefMd;
+    let note = '';
+    if (row.status === 'setup') {
+      const topic = row.config.lesson?.topic ?? '';
+      const words = topicWords(topic);
+      note = memoryNote({
+        profile: this.repos.memory.profile().md,
+        weaknesses: this.repos.memory
+          .similar('weakness', topic, 3)
+          .filter((i) => i.status === 'active')
+          .map((i) => i.text),
+        pastLessons: this.repos.interviews
+          .lessons()
+          .filter((l) => l.id !== row.id && l.lessonNotesMd)
+          .filter((l) => [...topicWords(l.config.lesson?.topic ?? '')].some((w) => words.has(w)))
+          .map((l) => ({ topic: l.config.lesson!.topic, at: l.startedAt ?? l.createdAt })),
+      });
+    }
+    this.repos.interviews.setBrief(row.id, note);
+    row.briefMd = note;
+    return note;
+  }
+
   /** Returns the live session for an interview, creating it if needed; undefined if no such interview. */
   get(interviewId: string): InterviewSession | undefined {
     const existing = this.sessions.get(interviewId);
@@ -78,20 +134,28 @@ export class SessionRegistry {
     if (!interview) return undefined;
 
     const { config } = interview;
+    const lesson = interview.kind === 'lesson';
     const settings = this.repos.settings.get();
     const resumeMd =
       usesResume(config.type) && config.resumeId
         ? this.repos.resumes.get(config.resumeId)?.condensedMd
         : undefined;
-    const brief = this.briefFor(interview);
+    const brief = lesson ? '' : this.briefFor(interview);
     const toolOpts = { memory: brief !== '' };
     // Built once per interview and never changed: the prompt cache depends on it (F2.5).
-    const systemPrompt = buildSystemPrompt({
-      config,
-      toolGuide: toolGuide(config.type, 'interview', toolOpts),
-      brief,
-      resumeMd,
-    });
+    const systemPrompt = lesson
+      ? this.lessonPrompt(interview)
+      : buildSystemPrompt({
+          config,
+          toolGuide: toolGuide(config.type, 'interview', toolOpts),
+          brief,
+          resumeMd,
+        });
+    const keyterms = lesson
+      ? [...topicWords(config.lesson?.topic ?? '')]
+      : config.tech
+        ? config.tech.split(/[\s,/]+/).filter((w) => w.length > 1)
+        : [];
     const apiKey = this.config.deepgramApiKey;
 
     const session = new InterviewSession({
@@ -101,9 +165,10 @@ export class SessionRegistry {
       oneShot: this.oneShot,
       evaluation: this.evaluations,
       memory: this.memory,
+      lesson: this.lessons,
       workspace: new InterviewWorkspace(this.config.dataDir, interviewId, this.repos),
       compactAtTokens: this.config.compactAtTokens,
-      keyterms: config.tech ? config.tech.split(/[\s,/]+/).filter((w) => w.length > 1) : [],
+      keyterms,
       log: (m) => console.log(`  · [${interviewId}] ${m}`),
       createTts: (events) =>
         this.config.fake?.voice
@@ -112,7 +177,8 @@ export class SessionRegistry {
       createConversation: (events, { resume, tools, phase }) => {
         const t = interviewTools(config.type, tools, phase, toolOpts);
         const debrief = phase === 'debrief';
-        if (this.config.fake?.claude) return fakeConversation(events);
+        if (this.config.fake?.claude)
+          return phase === 'lesson' ? fakeLessonConversation(events, tools) : fakeConversation(events);
         return new ClaudeConversation(
           {
             systemPrompt: debrief ? this.debriefPrompt(interviewId) : systemPrompt,
@@ -188,4 +254,16 @@ export class SessionRegistry {
     }
     this.sessions.clear();
   }
+}
+
+const STOP = new Set(['the', 'and', 'for', 'with', 'how', 'what', 'why', 'from', 'into', 'about', 'vs']);
+/** Lower-case content words of a topic (similar-lesson matching, STT keyterms). */
+function topicWords(topic: string): Set<string> {
+  return new Set(
+    topic
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}+#.]+/u)
+      .map((w) => w.replace(/^\.+|\.+$/g, ''))
+      .filter((w) => w.length > 2 && !STOP.has(w)),
+  );
 }

@@ -1,9 +1,10 @@
 import type { Database } from 'better-sqlite3';
+import type { UsagePurpose } from '@ip/shared';
 
 export interface UsageEntry {
   interviewId?: string | null;
   model?: string | null;
-  purpose?: 'interview' | 'debrief' | 'evaluation' | 'background';
+  purpose?: UsagePurpose;
   input?: number;
   cacheRead?: number;
   cacheWrite?: number;

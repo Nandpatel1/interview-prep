@@ -8,6 +8,7 @@ Mock interviews you practise **out loud**, running on your own computer. Claude 
 - **Voice:** push-to-talk (⌥ Space by default), with live captions. The interviewer speaks with a natural voice and you can interrupt it.
 - **Workspace:** a whiteboard for design rounds, and a code editor with files for coding rounds. Share it with the interviewer when you want it to look.
 - **After the interview:** a score per skill with evidence from what you said, ideal answers, a study list, and an optional discussion with the interviewer as a mentor.
+- **Learn:** voice lessons on any topic, or on what you missed in an interview. Diagrams and step-by-step walkthroughs move with the explanation, with quick quizzes, interactive demos and practice. Buttons like _I'm lost_ and _Example?_ redirect it any time. You keep notes and flashcards with spaced review.
 - **Progress and memory:** score history per interview type; weak areas and past questions carry over to the next interview.
 
 ## Requirements
@@ -34,6 +35,7 @@ The server creates the database on first launch. A fresh clone starts with the w
 1. **Start new interview:** pick a type, level and length, then test your mic and sound.
 2. **In the room:** press **⌥ Space** to talk and again to send (or switch to hold-to-talk in Settings). Press **?** for all shortcuts. _Type instead_ works any time.
 3. **End** when you're done, or let the interviewer close at time. The report is ready about a minute later.
+4. **Learn:** type a topic (or pick a suggestion from your interviews), or press _Teach me_ on a study topic in a report. End a lesson whenever you like; your notes and flashcards appear a few seconds later, and you can continue it later.
 
 Settings has the voice (with previews and speed), the push-to-talk key, your mic, default length and level, the interviewer model (Opus or Sonnet) and effort, and your data.
 
@@ -55,7 +57,7 @@ Settings has the voice (with previews and speed), the push-to-talk key, your mic
 
 **Use a separate clone per person.** The app has one profile per data directory. Anyone using the same running server shares that profile. Keep the server local. On shared computers, use separate OS accounts for separate credentials and browser storage.
 
-- `data/app.db` holds interviews, transcripts, reports, résumés, memory, settings and usage.
+- `data/app.db` holds interviews, lessons, transcripts, reports, notes and flashcards, résumés, memory, settings and usage.
 - `data/workspaces/` holds your whiteboard and code files, one folder per interview.
 - The browser saves layout preferences locally. Claude Code manages its own login and session files outside the checkout.
 
@@ -65,7 +67,7 @@ Settings → _Your data_ shows storage use and lets you export or delete intervi
 
 ## Privacy: what leaves your computer
 
-- **Claude (Anthropic)** processes interview messages, workspace content the interviewer reads, résumé text you submit and relevant past interview context. It also generates reports and memory summaries.
+- **Claude (Anthropic)** processes interview and lesson messages, workspace content the interviewer reads, résumé text you submit and relevant past interview context. It also generates reports, memory summaries, lesson notes and interactive demos.
 - **Deepgram** processes microphone audio during mic tests and recording, technical terms for transcription, and text for speech synthesis. The server also checks your key and requests your balance when permitted. The key stays on the server.
 
 ## Development

@@ -69,6 +69,16 @@ export class InterviewClock {
     return null;
   }
 
+  /**
+   * Lessons (F8.2): the planned length is a target, not a deadline. One note when it's reached;
+   * the learner decides whether to keep going.
+   */
+  lessonNudge(): string | null {
+    if (this.timeUp || this.elapsed() < this.plannedMs) return null;
+    this.timeUp = this.warned = true;
+    return `(time check: the planned ${Math.round(this.plannedMs / 60_000)} min are up — offer to wrap up with a recap or keep going; their choice)`;
+  }
+
   /** Milliseconds of running time until the hard stop (planned + grace). */
   untilHardStop(): number {
     return this.plannedMs + HARD_STOP_GRACE_MS - this.elapsed();

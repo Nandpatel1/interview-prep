@@ -21,6 +21,8 @@ import { memoryRoutes } from './routes/memory.js';
 import { systemRoutes } from './routes/system.js';
 import { micTestRoutes } from './routes/micTest.js';
 import type { SystemChecks } from './system/checks.js';
+import type { LessonService } from './lesson/service.js';
+import { lessonRoutes } from './routes/lessons.js';
 
 export interface AppDeps {
   config: Config;
@@ -37,6 +39,8 @@ export interface AppDeps {
   memory?: MemoryService;
   /** Prerequisite checks (Deepgram key, Claude login); injectable for tests. */
   checks?: SystemChecks;
+  /** Lesson notes and demos (Phase 8). */
+  lessons?: LessonService;
 }
 
 export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
@@ -56,6 +60,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}) {
   await app.register(dataRoutes(deps), { prefix: '/api' });
   await app.register(memoryRoutes(deps), { prefix: '/api' });
   await app.register(systemRoutes(deps), { prefix: '/api' });
+  await app.register(lessonRoutes(deps), { prefix: '/api' });
   app.addHook('onClose', async () => deps.sessions?.disposeAll());
   await app.register(wsRoutes(deps));
   await app.register(micTestRoutes(deps));

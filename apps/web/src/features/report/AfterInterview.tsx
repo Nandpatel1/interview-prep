@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { AlertTriangle, CheckCircle2, MessagesSquare, RotateCcw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, GraduationCap, MessagesSquare, RotateCcw } from 'lucide-react';
 import type { EvaluationStatus, InterviewInfo, ReportResponse } from '@ip/shared';
 import { api } from '@/lib/api';
 import { Button, Spinner } from '@/components/ui';
+import { teachFromInterview } from '@/features/learn/startLesson';
 import { HirePill, ScoreRing, formatDuration } from './score';
 
 const END_REASON_TEXT: Record<NonNullable<InterviewInfo['endReason']>, string> = {
@@ -28,7 +29,7 @@ export function AfterInterview({
 }) {
   const navigate = useNavigate();
   const [data, setData] = useState<ReportResponse | null>(null);
-  const [busy, setBusy] = useState<'retry' | 'close' | null>(null);
+  const [busy, setBusy] = useState<'retry' | 'close' | 'teach' | null>(null);
   const { status } = interview;
 
   // Stats (duration, questions) come from the report endpoint; refreshed as the state moves on.
@@ -67,6 +68,13 @@ export function AfterInterview({
 
   const done = evaluation.state === 'done' ? evaluation : null;
   const scored = done && !done.insufficient;
+  // F8.7: the top study topic, taught with this interview in mind.
+  const missed = scored ? data?.report?.studyTopics[0] : undefined;
+  const teach = async () => {
+    if (!missed) return;
+    setBusy('teach');
+    await teachFromInterview(navigate, missed, interview.id).catch(() => setBusy(null));
+  };
 
   return (
     <div className="flex w-full max-w-md flex-1 animate-fade-in flex-col items-center justify-center gap-7 py-10 text-center">
@@ -154,6 +162,24 @@ export function AfterInterview({
             </Button>
           )}
         </div>
+      )}
+
+      {missed && (
+        <button
+          onClick={() => void teach()}
+          disabled={busy === 'teach'}
+          className="group flex w-full cursor-pointer items-center gap-3 rounded-card border border-line bg-panel/60 px-4 py-3 text-left transition-colors hover:border-line-strong hover:bg-raised disabled:opacity-60"
+        >
+          {busy === 'teach' ? (
+            <Spinner size={16} />
+          ) : (
+            <GraduationCap size={18} className="shrink-0 text-accent" />
+          )}
+          <span className="min-w-0">
+            <span className="block text-sm font-medium text-fg">Learn what I missed</span>
+            <span className="block truncate text-[13px] text-muted">A voice lesson on: {missed}</span>
+          </span>
+        </button>
       )}
 
       {done && scored && status === 'report' && (

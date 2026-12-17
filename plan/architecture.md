@@ -93,7 +93,10 @@ All ids are text (ULID). Times are ISO strings. JSON columns hold structured dat
 | `memory_items` | Atomic remembered facts | `id`, `kind`, `type_tags`, `text`, `importance` 1–5, `evidence_count`, `first_seen`, `last_seen`, `status` (`active` / `resolved` / `archived`), `pinned`, `dimension` (rubric dimension, resolves weaknesses), `last_interview_id`; FTS5 mirror `fts_items` (merge candidates) |
 | `profile` | Single-row candidate profile | `profile_md` (≤ ~500 tokens), `updated_at` |
 | `usage` | Token and voice usage per interview | `interview_id`, `model`, `input`, `cache_read`, `cache_write`, `output`, `stt_seconds`, `tts_chars` |
-| `fts_memory` | FTS5 index over digests + transcript chunks + discussion takeaways | `interview_id`, `source` (`digest` / `transcript` / `debrief`), `text` |
+| `fts_memory` | FTS5 index over digests + transcript chunks + discussion takeaways + lesson notes | `interview_id`, `source` (`digest` / `transcript` / `debrief` / `lesson`), `text` |
+| `cards` | Flashcards from lessons (Phase 8) | `id`, `lesson_id` → `interviews`, `front`, `back`, `box` 1–5, `due_at`, `reviewed_at` |
+
+Lessons (Phase 8) are `interviews` rows with `kind = 'lesson'` (plus `lesson_plan_json`, `lesson_notes_md`); their turns use phase `lesson`, and the board also holds `walkthrough` / `quiz` / `demo` items.
 
 Workspace files are **real files** in `data/workspaces/<interviewId>/`, so LLD answers are a normal folder tree.
 
@@ -189,6 +192,8 @@ Three layers, from always-present to rarely-loaded:
 | `end_interview` | `reason` | Moves the interview to wrap-up, after the closing line is spoken | `"ending"` |
 | `end_discussion` | — | Debrief only: closes the post-interview discussion after the mentor's goodbye is spoken | `"Discussion ended. Write nothing more."` |
 
+Lessons (Phase 8) get `show_on_board`, `walkthrough` (frames; omitted content reuses the previous frame), `quiz`, `lesson_plan`, `build_demo` (built by a background Sonnet one-shot; returns at once), `read_workspace`, `seed_workspace` and `end_lesson`; no `recall_memory`.
+
 The SDK must be configured so these tools run **without permission prompts**, for example with `allowedTools` listing exactly these.
 
 Tools are scoped per interview type and phase (`toolsFor(type, phase)`): behavioral gets only `show_on_board` and `end_interview`, so the workspace schemas cost it nothing. The debrief gets `show_on_board`, `read_workspace` (not for behavioral) and `end_discussion`.
@@ -208,6 +213,7 @@ setup ─► connecting ─► live ─► wrapping ─► evaluating ─► rep
 - **evaluating:** the evaluator runs. The UI shows a calm "evaluating" state.
 - **evaluating:** starts by itself when the interview reaches it, and again when an `evaluating` interview is opened (room or report page) after a restart. A failed run waits for the **Retry** button.
 - **debrief:** optional; uses the same voice loop with the mentor persona and the report in context. `closed → debrief` reopens it (same SDK session, resumed).
+- **Lessons (Phase 8):** `setup → lesson → closed`, and `closed → lesson` continues it (same SDK session, resumed). Soft clock: one nudge at the planned time, no hard stop.
 - State is saved in `interviews.status`. Refreshing the page or restarting the server resumes the right screen, and a live session is restored with SDK `resume`.
 
 ---
@@ -217,6 +223,8 @@ setup ─► connecting ─► live ─► wrapping ─► evaluating ─► rep
 Client → server: `ptt.start`, binary audio frames, `ptt.stop`, `ptt.cancel`, `text.answer`, `workspace.share`, `interview.end`, `interview.pause`, `interview.resume`, `tts.stop`.
 
 Client → server (Phase 4): `debrief.start`, `debrief.end`.
+
+Lessons (Phase 8): client → `lesson.react`, `quiz.answer`, `board.point`; server → `board.updated`, `board.cue` (`replyId`, `at` = character offset in the reply, `itemId`, `step`), `board.pending`, `lesson.plan`, `lesson.notes`; `session.ready` carries `lesson {plan, pending}`. REST: `/api/lessons…`, `/api/cards…`.
 
 Server → client: `stt.partial`, `stt.final`, `interviewer.delta` (text), `tts.audio` (binary + seq), `tts.done`, `board.item`, `workspace.seeded` (`paths`), `workspace.shared` (`when: now | next_turn`), `clock.tick`, `state.changed`, `evaluation` (`pending | running | failed | done`), `error`. `session.ready` carries the saved board items and the evaluation status; in the debrief it carries the discussion's transcript and board.
 
@@ -313,6 +321,13 @@ Every message has `type` and `interviewId`. Binary audio frames carry a small he
 | 2026-12-08 | Soak test = `npm run soak -w @ip/server`: fake providers, compaction every ~25 turns (`COMPACT_AT_TOKENS=4000`, fake context grows per turn), typed + voice turns, barge-ins, pauses, shares, socket drops | Exercises the paths that leak or wedge over a long session without spending usage. Default 15 min (the user found 45 too long); 17 min ≈ 2,800 turns, far past any real interview. `SOAK_MINUTES=45` for the plan's full length. |
 | 2026-12-09 | **Interviewer picked per interview on the setup screen** (Opus 5.5 / Sonnet 5.5 × low / medium / high), stored in `config.interviewer`; pre-selected from the Settings default (Opus · medium out of the box). Resolved in one place (`interview/interviewer.ts`); the discussion keeps the model at medium effort. The child CLI env drops `CLAUDE_CODE_EFFORT_LEVEL` and the model-override vars, and usage rows record the model the API says answered | User's request. Measured: an inherited `CLAUDE_CODE_EFFORT_LEVEL=high` made 4 of the 6 choices silently run at high; after the fix `npm run check:interviewer -w @ip/server` (real CLI, Stop-hook effort + assistant model) shows all 6 run as picked. A later Settings change never switches an existing interview's interviewer. |
 | 2026-12-09 | **Silence gate for STT** (`voice/speechGate.ts`, server-side, inside `DeepgramStt`): long pauses within a recording aren't streamed; `KeepAlive` every 3 s without a frame; 500 ms pre-roll, 800 ms hangover; energy rules tuned to send when in doubt. `sttSeconds` now records seconds sent (billed) | Measured with the admin key: Deepgram bills audio sent, not socket time, and `KeepAlive` is free. A/B against real Deepgram (`check:stt-gate`): ~half the STT seconds, the same or lower WER, the same finalize latency. Energy gate over an ML VAD (Silero): no new native dependency, and its only failure mode is sending noise (cost), never dropping quiet speech. |
+| 2026-12-17 | **Lessons are `interviews` rows with `kind='lesson'`** (migration 009 rebuilds `turns` and `board_items` for the new CHECK values) | Reuses the session, voice loop, board, workspace, usage, compaction and resume code as is. Every interview view filters on `kind='interview'`. |
+| 2026-12-17 | **Board follows the voice with `[step N]` cues** in the teacher's speech: stripped server-side (with `[hint]`, `interview/tags.ts`), sent as `board.cue` with a character offset, applied when the caption reveal reaches it | Visual sync at zero extra tokens (a few characters per cue, no extra tool calls). |
+| 2026-12-17 | **Interactive demos are built outside the teacher's context**: `build_demo` starts a Sonnet 5.5 one-shot (effort medium, 150 s cap) and returns at once; the teacher gets one line when it's ready. Rendered in `sandbox="allow-scripts"` (no same-origin) with a `default-src 'none'` CSP | Demo HTML is 5–30k tokens; it never touches the cached prefix or the per-turn context. Model-written code can't reach the app, the network or storage. |
+| 2026-12-17 | Quiz answers and "demo ready" are **deferred** until the teacher stops talking; reaction chips **barge in** | A click shouldn't cut the teacher off mid-sentence; "I'm lost" should. |
+| 2026-12-17 | Lesson memory note (profile + related weak spots + past lessons, ≤300 tokens) is **stored in `brief_md`** at first open, like the interview brief | Keeps the lesson prompt byte-identical across turns, reconnects and continues (prompt cache). |
+| 2026-12-17 | Lesson notes go into `fts_memory` (`source='lesson'`) and lessons don't get `recall_memory` | Interviews can recall what was taught; the lesson already has the memory note, so the tool schema would only cost tokens. |
+| 2026-12-17 | Flashcards use **Leitner boxes** (1/3/7/16/35 days; "Again" → box 1 in 10 min) | Simple, predictable spaced repetition with two buttons; no tuning needed. |
 
 ## 11. Measured numbers (fill in during Phase 0 / Phase 1)
 

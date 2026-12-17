@@ -6,6 +6,7 @@ import {
   BookOpen,
   ChevronDown,
   Eye,
+  GraduationCap,
   MessagesSquare,
   RotateCcw,
   Sparkles,
@@ -16,7 +17,8 @@ import {
 import type { DimensionScore, QuestionReview, ReportResponse, TranscriptTurn } from '@ip/shared';
 import { api, ApiError } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { Badge, Button, Card, EmptyState, Spinner } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, Spinner, Tooltip, useToast } from '@/components/ui';
+import { teachFromInterview } from '@/features/learn/startLesson';
 import { interviewerLabel, LEVEL_LABELS, TYPE_INFO } from '@/features/setup/types';
 import { HirePill, ScoreRing, formatDuration } from '@/features/report/score';
 import { Markdown } from '@/features/workspace/board/Markdown';
@@ -39,6 +41,7 @@ const POLL_MS = 3000;
 export default function Report() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const toast = useToast();
   const [data, setData] = useState<ReportResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -205,6 +208,11 @@ export default function Report() {
                   title="Study next"
                   items={report.studyTopics}
                   tone="accent"
+                  onTeach={(topic) =>
+                    void teachFromInterview(navigate, topic, interview.id).catch(() =>
+                      toast.show({ tone: 'danger', title: 'Could not start the lesson.' }),
+                    )
+                  }
                 />
               </div>
             </>
@@ -460,11 +468,14 @@ function ListCard({
   title,
   items,
   tone,
+  onTeach,
 }: {
   icon: ReactNode;
   title: string;
   items: string[];
   tone: keyof typeof LIST_TONE;
+  /** Study topics (F8.7): "Teach me" starts a lesson on it. */
+  onTeach?: (topic: string) => void;
 }) {
   return (
     <Card padding="p-5">
@@ -475,9 +486,19 @@ function ListCard({
       {items.length ? (
         <ul className="flex flex-col gap-2.5">
           {items.map((t, i) => (
-            <li key={i} className="flex gap-2.5 text-sm leading-relaxed text-muted">
+            <li key={i} className="group flex gap-2.5 text-sm leading-relaxed text-muted">
               <span className={cn('mt-2 size-1 shrink-0 rounded-full bg-current', LIST_TONE[tone])} />
-              <span>{t}</span>
+              <span className="flex-1">{t}</span>
+              {onTeach && (
+                <Tooltip content="Start a lesson on this, aimed at what happened in this interview">
+                  <button
+                    onClick={() => onTeach(t)}
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 self-start rounded-full border border-accent/30 px-2 text-[11px] font-medium text-accent transition-colors hover:bg-accent/10"
+                  >
+                    <GraduationCap size={12} /> Teach me
+                  </button>
+                </Tooltip>
+              )}
             </li>
           ))}
         </ul>

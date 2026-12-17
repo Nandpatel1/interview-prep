@@ -10,6 +10,12 @@ import type {
   Level,
   MemoryItem,
   MemoryStatus,
+  Flashcard,
+  InterviewStatus,
+  Interviewer,
+  LessonGoal,
+  LessonKnown,
+  LessonPlan,
 } from './domain.js';
 import type { TranscriptTurn } from './protocol.js';
 
@@ -164,7 +170,7 @@ export interface TokenCounts {
   output: number;
 }
 
-export const USAGE_PURPOSES = ['interview', 'debrief', 'evaluation', 'background'] as const;
+export const USAGE_PURPOSES = ['interview', 'debrief', 'lesson', 'evaluation', 'background'] as const;
 export type UsagePurpose = (typeof USAGE_PURPOSES)[number];
 
 export interface UsageTotals {
@@ -181,6 +187,8 @@ export interface InterviewUsage {
   interviewId: string;
   type: InterviewType;
   tech?: string;
+  /** Set for lessons (Phase 8): the topic. */
+  lesson?: string;
   at: string;
   totals: UsageTotals;
 }
@@ -222,3 +230,59 @@ export interface MemoryItemPatch {
   status?: MemoryStatus;
   importance?: number;
 }
+
+// ---- lessons (Phase 8) ----------------------------------------------------------------------
+
+/** `POST /api/lessons`. */
+export interface CreateLessonRequest {
+  topic: string;
+  known: LessonKnown;
+  goal: LessonGoal;
+  minutes: number;
+  focus?: string;
+  /** Model and effort of the teacher; the Settings default when left out. */
+  teacher?: Interviewer;
+  sourceInterviewId?: string;
+}
+
+/** A lesson in the Learn list. */
+export interface LessonSummary {
+  id: string;
+  topic: string;
+  status: InterviewStatus;
+  createdAt: string;
+  /** Time spent in the lesson so far. */
+  elapsedMs: number;
+  minutes: number;
+  cards: number;
+  due: number;
+  hasNotes: boolean;
+  source: { interviewId: string; type: InterviewType } | null;
+}
+
+/** `GET /api/lessons/:id`: what's left after (and during) a lesson. */
+export interface LessonDetail {
+  lesson: InterviewInfo;
+  elapsedMs: number;
+  plan: LessonPlan | null;
+  notes: string | null;
+  /** Notes and cards are written by Haiku when the lesson ends. */
+  notesState: 'none' | 'writing' | 'done' | 'failed';
+  cards: Flashcard[];
+}
+
+/** `GET /api/lessons/suggestions`: study topics from recent reports and memory weak spots. */
+export interface LessonSuggestion {
+  topic: string;
+  /** e.g. "From your HLD interview, Dec 12". */
+  why: string;
+  sourceInterviewId?: string;
+}
+
+/** `GET /api/cards/due`. */
+export interface DueCard extends Flashcard {
+  topic: string;
+}
+
+export const CARD_RESULTS = ['again', 'good'] as const;
+export type CardResult = (typeof CARD_RESULTS)[number];

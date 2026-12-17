@@ -5,6 +5,7 @@ import { formatCount } from '@/lib/format';
 export const PURPOSE_LABELS: Record<UsagePurpose, string> = {
   interview: 'Interview',
   debrief: 'Discussion',
+  lesson: 'Lessons',
   evaluation: 'Evaluation',
   background: 'Background',
 };

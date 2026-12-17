@@ -1,5 +1,5 @@
 import type { Database } from 'better-sqlite3';
-import type { BoardItem, BoardKind } from '@ip/shared';
+import type { BoardItem, BoardKind, SessionPhase } from '@ip/shared';
 import { newId } from '../id.js';
 
 interface Raw {
@@ -27,7 +27,7 @@ export function boardRepo(db: Database) {
       interviewId: string,
       item: Omit<BoardItem, 'id' | 'createdAt'>,
       at = new Date(),
-      phase: 'interview' | 'debrief' = 'interview',
+      phase: SessionPhase = 'interview',
     ): BoardItem {
       const row: Raw = {
         id: newId(),
@@ -44,7 +44,7 @@ export function boardRepo(db: Database) {
       return toItem(row);
     },
     /** Everything on the board (both phases), or one phase only. */
-    list(interviewId: string, phase?: 'interview' | 'debrief'): BoardItem[] {
+    list(interviewId: string, phase?: SessionPhase): BoardItem[] {
       return db
         .prepare<[string, string | null, string | null], Raw>(
           `SELECT * FROM board_items WHERE interview_id = ? AND (? IS NULL OR phase = ?)
@@ -52,6 +52,21 @@ export function boardRepo(db: Database) {
         )
         .all(interviewId, phase ?? null, phase ?? null)
         .map(toItem);
+    },
+    /** One item, with the interview it belongs to. */
+    get(id: string): (BoardItem & { interviewId: string }) | undefined {
+      const r = db
+        .prepare<[string], Raw & { interview_id: string }>('SELECT * FROM board_items WHERE id = ?')
+        .get(id);
+      return r && { ...toItem(r), interviewId: r.interview_id };
+    },
+    /** Replaces an item's content (a quiz once answered). */
+    setContent(id: string, content: string): BoardItem | undefined {
+      db.prepare('UPDATE board_items SET content = ? WHERE id = ?').run(content, id);
+      const item = this.get(id);
+      if (!item) return undefined;
+      const { interviewId: _i, ...rest } = item;
+      return rest;
     },
   };
 }

@@ -27,7 +27,7 @@ export function historyRepo(db: Database) {
     `SELECT i.*, e.overall, e.hire_signal, e.dimensions_json, e.created_at AS evaluated_at,
             json_extract(e.report_json, '$.insufficient') AS insufficient
        FROM interviews i LEFT JOIN evaluations e ON e.interview_id = i.id
-      WHERE json_extract(i.config_json, '$.playground') IS NULL
+      WHERE json_extract(i.config_json, '$.playground') IS NULL AND i.kind = 'interview'
       ORDER BY COALESCE(i.started_at, i.created_at) ASC, i.id ASC`,
   );
   return {

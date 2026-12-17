@@ -17,6 +17,7 @@ export function deleteInterview(db: Database, dataDir: string, id: string): bool
     for (const table of ['turns', 'board_items', 'workspace_snapshots', 'evaluations', 'digests'])
       db.prepare(`DELETE FROM ${table} WHERE interview_id = ?`).run(id);
     db.prepare('DELETE FROM fts_memory WHERE interview_id = ?').run(id);
+    db.prepare('DELETE FROM cards WHERE lesson_id = ?').run(id);
     db.prepare('UPDATE usage SET interview_id = NULL WHERE interview_id = ?').run(id);
     return db.prepare('DELETE FROM interviews WHERE id = ?').run(id).changes > 0;
   })();
@@ -59,7 +60,10 @@ export function dataInfo(db: Database, dataDir: string): DataInfo {
     0,
   );
   const interviews = db
-    .prepare(`SELECT COUNT(*) FROM interviews WHERE json_extract(config_json, '$.playground') IS NULL`)
+    .prepare(
+      `SELECT COUNT(*) FROM interviews WHERE json_extract(config_json, '$.playground') IS NULL
+         AND kind = 'interview'`,
+    )
     .pluck()
     .get() as number;
   return {
@@ -124,6 +128,8 @@ export function exportAll(db: Database, dataDir: string, version: string) {
           }
         : null,
       workspace: { files, whiteboard },
+      // Lessons (Phase 8): the notes are on the row (lessonNotesMd); the flashcards are here.
+      ...(row.kind === 'lesson' ? { cards: r.cards.forLesson(id) } : {}),
     };
   });
   return {

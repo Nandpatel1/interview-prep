@@ -1,5 +1,8 @@
 import { TTS_SAMPLE_RATE } from '@ip/shared';
 import type { ConversationEvents } from '../claude/conversation.js';
+import type { InterviewToolHandlers } from '../interview/tools.js';
+import { NOTES_SYSTEM } from '../lesson/notes.js';
+import { DEMO_SYSTEM } from '../lesson/demo.js';
 import type { OneShot } from '../claude/oneshot.js';
 import type { SttProvider } from '../voice/stt.js';
 import type { TtsEvents } from '../voice/tts.js';
@@ -61,6 +64,68 @@ export function fakeConversation(events: ConversationEvents) {
   };
 }
 
+/**
+ * A scripted teacher (Phase 8): puts up a roadmap and a walkthrough with a [step 2] cue, then a
+ * quiz, then answers plainly. Tools are called directly, like the real SDK would.
+ */
+export function fakeLessonConversation(events: ConversationEvents, tools: InterviewToolHandlers) {
+  let n = 0;
+  let sessionSent = false;
+  let closed = false;
+  const say = (reply: string) => {
+    const cut = reply.indexOf(' ', Math.floor(reply.length / 2));
+    later(() => {
+      if (closed) return;
+      events.onTextDelta(reply.slice(0, cut));
+      later(() => {
+        if (closed) return;
+        events.onTextDelta(reply.slice(cut));
+        events.onTurnEnd({ usage: { ...USAGE, cacheRead: 1000 + 120 * n }, failure: null });
+      });
+    });
+  };
+  return {
+    start() {},
+    send(text: string) {
+      if (!sessionSent) {
+        sessionSent = true;
+        events.onSessionId(`fake-lesson-${Date.now()}`);
+      }
+      const step = n++;
+      if (/tapped/.test(text)) return say('No problem, let me put it another way: think of a clock face.');
+      if (step === 0) {
+        tools.lessonPlan({ steps: ['The big idea', 'How keys find nodes', 'Try it'], current: 0 });
+        tools.walkthrough({
+          title: 'Keys on a ring',
+          frames: [
+            {
+              caption: 'Nodes sit on a ring',
+              kind: 'mermaid',
+              content: 'flowchart LR\n  K[key 42] --> N1[node A]\n  N1 --> N2[node B]',
+            },
+            { caption: 'The key goes to the next node clockwise', highlight: ['N1'] },
+          ],
+        });
+        return say("Hi, I'm Alex. Picture a ring of servers. [step 2] A key walks clockwise to the first node.");
+      }
+      if (step === 1) {
+        tools.quiz({
+          question: 'Where does a key go?',
+          options: ['The next node clockwise', 'A random node'],
+          answer: 0,
+          explain: 'It walks clockwise to the first node it meets.',
+        });
+        return say('Quick check: have a go at the question on the board.');
+      }
+      return say("Nice, that's the core of it. Want to try one yourself?");
+    },
+    async interrupt() {},
+    close() {
+      closed = true;
+    },
+  };
+}
+
 const SCORECARD = {
   overall: 64,
   hireSignal: 'lean_yes',
@@ -104,6 +169,13 @@ export const fakeOneShot: OneShot = async (req) => {
     });
   else if (req.system === JUDGE_SYSTEM) text = JSON.stringify({ matches: [] });
   else if (req.system === PROFILE_SYSTEM) text = '- Practising system design.';
+  else if (req.system === NOTES_SYSTEM)
+    text = JSON.stringify({
+      notes: '**Key ideas**\n- Keys walk clockwise to the next node on the ring.',
+      cards: [{ front: 'Where does a key go on the ring?', back: 'To the first node clockwise.' }],
+    });
+  else if (req.system === DEMO_SYSTEM)
+    text = '<!doctype html><html><body><button>Add node</button></body></html>';
   else text = '- Notes from a scripted conversation.';
   return { text, usage: USAGE };
 };

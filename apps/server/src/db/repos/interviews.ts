@@ -1,6 +1,13 @@
 import type { Database } from 'better-sqlite3';
 import { newId } from '../id.js';
-import type { EndReason, InterviewConfig, InterviewInfo, InterviewStatus } from '@ip/shared';
+import type {
+  EndReason,
+  InterviewConfig,
+  InterviewInfo,
+  InterviewKind,
+  InterviewStatus,
+  LessonPlan,
+} from '@ip/shared';
 
 export interface InterviewRow extends InterviewInfo {
   sdkSessionId: string | null;
@@ -10,6 +17,9 @@ export interface InterviewRow extends InterviewInfo {
   debriefMd: string | null;
   /** The memory brief given to the interviewer (F6.4); null until the room first opened. */
   briefMd: string | null;
+  /** Lessons (Phase 8): the teacher's roadmap and the notes written at the end. */
+  lessonPlan: LessonPlan | null;
+  lessonNotesMd: string | null;
 }
 
 export interface Raw {
@@ -27,12 +37,25 @@ export interface Raw {
   debrief_session_id: string | null;
   debrief_md: string | null;
   brief_md: string | null;
+  kind: string;
+  lesson_plan_json: string | null;
+  lesson_notes_md: string | null;
 }
+
+const parsePlan = (s: string | null): LessonPlan | null => {
+  if (!s) return null;
+  try {
+    return JSON.parse(s) as LessonPlan;
+  } catch {
+    return null;
+  }
+};
 
 export const toRow = (r: Raw): InterviewRow => {
   const config = JSON.parse(r.config_json) as Partial<InterviewConfig>;
   return {
     id: r.id,
+    kind: (r.kind ?? 'interview') as InterviewKind,
     // `type` is a column (for indexing) and part of the config; the column wins.
     config: { level: 'mid', durationMin: 30, ...config, type: r.type } as InterviewConfig,
     status: r.status as InterviewStatus,
@@ -46,12 +69,15 @@ export const toRow = (r: Raw): InterviewRow => {
     debriefSessionId: r.debrief_session_id,
     debriefMd: r.debrief_md,
     briefMd: r.brief_md ?? null,
+    lessonPlan: parsePlan(r.lesson_plan_json ?? null),
+    lessonNotesMd: r.lesson_notes_md ?? null,
   };
 };
 
 /** The browser-facing part of a row. */
 export const toInfo = (r: InterviewRow): InterviewInfo => ({
   id: r.id,
+  kind: r.kind,
   config: r.config,
   status: r.status,
   createdAt: r.createdAt,
@@ -63,13 +89,10 @@ export const toInfo = (r: InterviewRow): InterviewInfo => ({
 export function interviewsRepo(db: Database) {
   const byId = db.prepare<[string], Raw>('SELECT * FROM interviews WHERE id = ?');
   return {
-    create(config: InterviewConfig, id: string = newId()): InterviewRow {
-      db.prepare('INSERT INTO interviews (id, type, config_json, created_at) VALUES (?, ?, ?, ?)').run(
-        id,
-        config.type,
-        JSON.stringify(config),
-        new Date().toISOString(),
-      );
+    create(config: InterviewConfig, id: string = newId(), kind: InterviewKind = 'interview'): InterviewRow {
+      db.prepare(
+        'INSERT INTO interviews (id, type, config_json, created_at, kind) VALUES (?, ?, ?, ?, ?)',
+      ).run(id, config.type, JSON.stringify(config), new Date().toISOString(), kind);
       return this.get(id)!;
     },
     get(id: string): InterviewRow | undefined {
@@ -81,7 +104,7 @@ export function interviewsRepo(db: Database) {
       const r = db
         .prepare<[], Raw>(
           `SELECT * FROM interviews WHERE json_extract(config_json, '$.playground') IS NULL
-             ORDER BY created_at DESC LIMIT 1`,
+             AND kind = 'interview' ORDER BY created_at DESC LIMIT 1`,
         )
         .get();
       return r && toRow(r).config;
@@ -91,7 +114,8 @@ export function interviewsRepo(db: Database) {
       return db
         .prepare<[], Raw>(
           `SELECT * FROM interviews WHERE status IN ('connecting', 'live', 'paused', 'wrapping')
-             AND json_extract(config_json, '$.playground') IS NULL ORDER BY created_at DESC`,
+             AND json_extract(config_json, '$.playground') IS NULL AND kind = 'interview'
+             ORDER BY created_at DESC`,
         )
         .all()
         .map(toRow);
@@ -131,6 +155,28 @@ export function interviewsRepo(db: Database) {
     },
     setCompaction(id: string, md: string): void {
       db.prepare('UPDATE interviews SET compaction_md = ? WHERE id = ?').run(md, id);
+    },
+    /** The lesson's roadmap (F8.3). */
+    setLessonPlan(id: string, plan: LessonPlan): void {
+      db.prepare('UPDATE interviews SET lesson_plan_json = ? WHERE id = ?').run(JSON.stringify(plan), id);
+    },
+    /** Lesson notes (F8.6), also searchable by the interviewer's recall_memory. */
+    setLessonNotes(id: string, md: string, topic: string): void {
+      db.transaction(() => {
+        db.prepare('UPDATE interviews SET lesson_notes_md = ? WHERE id = ?').run(md, id);
+        db.prepare(`DELETE FROM fts_memory WHERE interview_id = ? AND source = 'lesson'`).run(id);
+        db.prepare(`INSERT INTO fts_memory (interview_id, source, text) VALUES (?, 'lesson', ?)`).run(
+          id,
+          `Studied "${topic}" in a lesson.\n${md}`,
+        );
+      })();
+    },
+    /** Every lesson, newest first (Learn page). */
+    lessons(): InterviewRow[] {
+      return db
+        .prepare<[], Raw>(`SELECT * FROM interviews WHERE kind = 'lesson' ORDER BY created_at DESC`)
+        .all()
+        .map(toRow);
     },
   };
 }

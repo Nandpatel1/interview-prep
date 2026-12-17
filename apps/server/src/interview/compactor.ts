@@ -1,3 +1,4 @@
+import type { SessionPhase } from '@ip/shared';
 import type { OneShot } from '../claude/oneshot.js';
 import type { TurnUsage } from '../claude/conversation.js';
 
@@ -40,6 +41,24 @@ Write at most ~400 tokens of plain markdown with exactly these headings:
 
 Lines starting with "System:" are notes, not speech. No preamble, no closing remarks.`;
 
+const LESSON_SYSTEM = `You take notes for an AI teacher during a live one-to-one lesson. The teacher's context is being
+reset, and your notes are all it will remember of the lesson so far, so be precise.
+Write at most ~500 tokens of plain markdown with exactly these headings:
+
+## Covered
+(each idea taught so far, in order, with the analogy or example used — so it isn't repeated)
+## The learner
+(what they understand well, what confused them and how it was resolved, quiz results, how they like to learn)
+## On the board
+(the visuals shown, by title, from the "System:" lines)
+## Open threads
+(questions not yet answered, exercises in progress, things the teacher promised to come back to)
+## Where we are
+(the current step and what should come next)
+
+"Interviewer:" lines are the teacher, "Candidate:" lines the learner, "System:" lines are board and
+button notes. No preamble, no closing remarks.`;
+
 const label = (t: LogTurn) =>
   t.role === 'candidate' ? 'Candidate' : t.role === 'interviewer' ? 'Interviewer' : 'System';
 export const renderTurns = (turns: LogTurn[]) => turns.map((t) => `${label(t)}: ${t.text}`).join('\n');
@@ -49,7 +68,7 @@ export async function writeNotes(
   oneShot: OneShot,
   previousNotes: string | null,
   turns: LogTurn[],
-  phase: 'interview' | 'debrief' = 'interview',
+  phase: SessionPhase = 'interview',
 ): Promise<{ notes: string; usage: TurnUsage }> {
   const prompt = [
     previousNotes ? `<earlier_notes>\n${previousNotes}\n</earlier_notes>` : '',
@@ -58,7 +77,8 @@ export async function writeNotes(
   ]
     .filter(Boolean)
     .join('\n\n');
-  const { text, usage } = await oneShot({ system: phase === 'debrief' ? DEBRIEF_SYSTEM : SYSTEM, prompt });
+  const system = phase === 'debrief' ? DEBRIEF_SYSTEM : phase === 'lesson' ? LESSON_SYSTEM : SYSTEM;
+  const { text, usage } = await oneShot({ system, prompt });
   return { notes: text, usage };
 }
 
@@ -66,13 +86,14 @@ export async function writeNotes(
 export function compactedPreamble(
   notes: string,
   lastTurns: LogTurn[],
-  phase: 'interview' | 'debrief' = 'interview',
+  phase: SessionPhase = 'interview',
+  extra?: string,
 ): string {
-  const what = phase === 'debrief' ? 'discussion' : 'interview';
+  const what = phase === 'debrief' ? 'discussion' : phase === 'lesson' ? 'lesson' : 'interview';
   return [
     `(context note: the ${what} is already in progress. Your notes so far and the last few exchanges follow. Carry on naturally; never mention this note.)`,
-    `<notes>\n${notes}\n</notes>`,
+    `<notes>\n${notes}${extra ? `\n\n${extra}` : ''}\n</notes>`,
     `<recent>\n${renderTurns(lastTurns)}\n</recent>`,
-    '(the candidate continues:)',
+    phase === 'lesson' ? '(the learner continues:)' : '(the candidate continues:)',
   ].join('\n\n');
 }

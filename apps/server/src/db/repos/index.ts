@@ -9,6 +9,7 @@ import { snapshotsRepo } from './snapshots.js';
 import { evaluationsRepo } from './evaluations.js';
 import { historyRepo } from './history.js';
 import { memoryRepo } from './memory.js';
+import { cardsRepo } from './cards.js';
 
 export function repos(db: Database) {
   return {
@@ -22,6 +23,7 @@ export function repos(db: Database) {
     evaluations: evaluationsRepo(db),
     history: historyRepo(db),
     memory: memoryRepo(db),
+    cards: cardsRepo(db),
   };
 }
 export type Repos = ReturnType<typeof repos>;

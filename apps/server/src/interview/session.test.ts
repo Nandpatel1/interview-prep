@@ -8,6 +8,7 @@ import {
   type EvaluationReport,
   type EvaluationStatus,
   type InterviewConfig,
+  type InterviewKind,
   type ServerMessage,
 } from '@ip/shared';
 import { configure } from '../db/index.js';
@@ -18,7 +19,7 @@ import type { OneShot } from '../claude/oneshot.js';
 import type { TtsEvents } from '../voice/tts.js';
 import type { SttStartOptions } from '../voice/stt.js';
 import type { InterviewToolHandlers } from './tools.js';
-import { InterviewSession } from './session.js';
+import { InterviewSession, type SessionDeps } from './session.js';
 import { InterviewWorkspace } from '../workspace/service.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -29,7 +30,7 @@ interface FakeConversation {
   events: ConversationEvents;
   tools: InterviewToolHandlers;
   resume: string | null;
-  phase: 'interview' | 'debrief';
+  phase: 'interview' | 'debrief' | 'lesson';
   sent: string[];
   closed: boolean;
 }
@@ -44,13 +45,16 @@ function setup(
     dataDir?: string;
     /** Fake evaluation service (Phase 4 tests). */
     evaluation?: { status(id: string): EvaluationStatus; ensure(id: string): EvaluationStatus };
+    /** Lessons (Phase 8). */
+    kind?: InterviewKind;
+    lesson?: SessionDeps['lesson'];
   } = {},
 ) {
   const db = new Database(':memory:');
   configure(db);
   migrate(db);
   const repos: Repos = makeRepos(db);
-  repos.interviews.create({ type: 'lld', level: 'senior', durationMin: 30, ...opts.config }, 'iv1');
+  repos.interviews.create({ type: 'lld', level: 'senior', durationMin: 30, ...opts.config }, 'iv1', opts.kind);
 
   let now = Date.parse('2026-12-07T10:00:00Z');
   const sent: ServerMessage[] = [];
@@ -69,6 +73,7 @@ function setup(
     now: () => now,
     oneShot: opts.oneShot,
     evaluation: opts.evaluation,
+    lesson: opts.lesson,
     compactAtTokens: opts.compactAt,
     workspace: opts.dataDir ? new InterviewWorkspace(opts.dataDir, 'iv1', repos) : undefined,
     stt: {
@@ -140,6 +145,7 @@ function setup(
 
   return {
     session,
+    db,
     repos,
     client,
     sent,
@@ -623,5 +629,197 @@ describe('after the interview (Phase 4)', () => {
     await s.session.startDebrief();
     expect(s.sent.at(-1)).toMatchObject({ code: 'bad_state' });
     expect(s.session.status).toBe('setup');
+  });
+});
+
+describe('InterviewSession — lessons (Phase 8)', () => {
+  const LESSON = { topic: 'Consistent hashing', known: 'basics', goal: 'interview' } as const;
+  const notesFor: string[] = [];
+  let demo: { resolve: (html: string) => void; reject: (e: Error) => void } | null = null;
+  const lessonDeps: SessionDeps['lesson'] = {
+    buildDemo: () =>
+      new Promise((resolve, reject) => {
+        demo = { resolve: (html) => resolve({ html, usage: USAGE }), reject };
+      }),
+    afterLesson: async (id) => {
+      notesFor.push(id);
+      return true;
+    },
+  };
+  let s: ReturnType<typeof setup>;
+  const open = async () => {
+    await s.session.start();
+    s.reply('Hi! Before we start: have you met hash rings before?');
+  };
+  const of = <T extends ServerMessage['type']>(type: T) =>
+    s.sent.filter((m): m is Extract<ServerMessage, { type: T }> => m.type === type);
+
+  beforeEach(() => {
+    notesFor.length = 0;
+    demo = null;
+    s = setup({ kind: 'lesson', config: { durationMin: 20, lesson: LESSON }, lesson: lessonDeps });
+  });
+
+  it('opens straight into the lesson phase with a soft clock tag', async () => {
+    await s.session.start();
+    expect(s.statuses()).toEqual(['lesson']);
+    expect(s.claude().phase).toBe('lesson');
+    expect(s.claude().sent[0]).toBe('[00:00 / 20:00] (the learner joined — open the lesson)');
+    expect(s.repos.interviews.get('iv1')?.startedAt).toBeTruthy();
+  });
+
+  it('walkthrough: frames reuse content, and [step N] in speech becomes a board cue at that point', async () => {
+    await open();
+    await s.session.textAnswer('Only the name.');
+    const result = s.claude().tools.walkthrough({
+      title: 'The ring',
+      frames: [
+        { caption: 'Nodes on a ring', kind: 'mermaid', content: 'flowchart LR\n  A --> B\n  B --> C' },
+        { caption: 'A key lands on B', highlight: ['B'] },
+      ],
+    });
+    expect(result).toMatch(/\[step 2\]/);
+    const item = of('board.item').at(-1)!.item;
+    expect(item.kind).toBe('walkthrough');
+    const frames = JSON.parse(item.content) as { content: string; highlight?: string[] }[];
+    expect(frames[1]).toMatchObject({ content: frames[0]!.content, highlight: ['B'] });
+
+    s.claude().events.onTextDelta('Picture the ring. [st');
+    s.claude().events.onTextDelta('ep 2] The key walks clockwise to B.');
+    s.claude().events.onTurnEnd({ usage: USAGE, failure: null });
+    s.drainTts();
+    const cue = of('board.cue').at(-1)!;
+    expect(cue).toMatchObject({ itemId: item.id, step: 1, at: 'Picture the ring. '.length });
+    expect(s.spoken.join(' ')).not.toContain('[');
+    // Out-of-range steps are dropped.
+    await s.session.textAnswer('ok');
+    s.reply('[step 9] Moving on.');
+    expect(of('board.cue')).toHaveLength(1);
+  });
+
+  it('quiz: the answer is saved, shown, and reaches the teacher after it stops talking', async () => {
+    await open();
+    await s.session.textAnswer('Quiz me.');
+    s.claude().tools.quiz({
+      question: 'A node leaves. Which keys move?',
+      options: ['All of them', 'Only its keys'],
+      answer: 1,
+      explain: 'Only the keys it owned move to the next node.',
+    });
+    expect(s.claude().tools.quiz({ question: 'Bad', options: ['one'], answer: 0, explain: '' })).toMatch(
+      /^Not shown/,
+    );
+    const quiz = of('board.item').at(-1)!.item;
+    s.claude().events.onTextDelta('Take a pick on the board.');
+    // Answered while the teacher is still talking: held back, not an interruption.
+    s.session.answerQuiz(quiz.id, 0);
+    const before = s.claude().sent.length;
+    expect(of('board.updated').at(-1)!.item.content).toContain('"picked":0');
+    s.claude().events.onTurnEnd({ usage: USAGE, failure: null });
+    s.drainTts();
+    expect(s.claude().sent.length).toBe(before + 1);
+    expect(s.claude().sent.at(-1)).toContain(
+      '(quiz "A node leaves. Which keys move?": picked "All of them" — wrong; the answer is "Only its keys")',
+    );
+    expect(s.counts().interrupts).toBe(0);
+    // One answer per quiz.
+    s.session.answerQuiz(quiz.id, 1);
+    expect(JSON.parse(s.repos.board.get(quiz.id)!.content)).toMatchObject({ picked: 0 });
+  });
+
+  it('a reaction cuts the teacher off; "ask about this" rides along with the next message', async () => {
+    await open();
+    await s.session.textAnswer('Go on.');
+    s.claude().events.onTextDelta('So the virtual nodes are spread around the ring so that ');
+    s.drainTts();
+    const reacted = s.session.react('lost');
+    expect(s.counts().interrupts).toBe(1);
+    s.claude().events.onTurnEnd({ usage: USAGE, failure: null }); // the cut-off turn ends
+    await reacted;
+    expect(s.claude().sent.at(-1)).toMatch(/\(learner tapped "I'm lost"/);
+    s.reply('Let me put it another way.');
+
+    s.claude().tools.walkthrough({
+      title: 'Virtual nodes',
+      frames: [
+        { caption: 'One node', kind: 'text', content: 'A' },
+        { caption: 'Three copies', content: 'A A A' },
+      ],
+    });
+    const item = of('board.item').at(-1)!.item;
+    s.session.point(item.id, 1);
+    await s.session.textAnswer('Why three?');
+    expect(s.claude().sent.at(-1)).toBe('[00:00 / 20:00] Why three?\n(pointing at "Virtual nodes", frame 2)');
+    // Pointing is used once.
+    s.reply('Because…');
+    await s.session.textAnswer('And four?');
+    expect(s.claude().sent.at(-1)).not.toContain('pointing');
+  });
+
+  it('roadmap and demos: built in the background, the teacher hears when it is ready', async () => {
+    await open();
+    expect(s.claude().tools.lessonPlan({ current: 1 })).toMatch(/steps first/);
+    s.claude().tools.lessonPlan({ steps: ['The problem', 'The ring', 'Virtual nodes'], current: 1 });
+    expect(of('lesson.plan').at(-1)!.plan).toEqual({ steps: ['The problem', 'The ring', 'Virtual nodes'], current: 1 });
+    expect(s.repos.interviews.get('iv1')?.lessonPlan?.current).toBe(1);
+
+    expect(s.claude().tools.buildDemo({ title: 'Ring playground', spec: 'Add and remove nodes, see keys move.' })).toMatch(
+      /^Building/,
+    );
+    expect(of('board.pending').at(-1)!.pending).toEqual([
+      { key: 'demo-1', title: 'Ring playground', state: 'building' },
+    ]);
+    demo!.resolve('<!doctype html><p>ring</p>');
+    await tick();
+    expect(of('board.pending').at(-1)!.pending).toEqual([]);
+    const item = of('board.item').at(-1)!.item;
+    expect(item).toMatchObject({ kind: 'demo', title: 'Ring playground' });
+    // Idle: sent at once. Demo HTML never enters the teacher's context.
+    expect(s.claude().sent.at(-1)).toContain('(demo "Ring playground" is ready on the board)');
+    expect(s.claude().sent.join('\n')).not.toContain('<p>ring</p>');
+    const purposes = s.db
+      .prepare<[], { purpose: string }>(`SELECT purpose FROM usage WHERE interview_id = 'iv1'`)
+      .all()
+      .map((r) => r.purpose);
+    expect(purposes).toContain('lesson');
+  });
+
+  it('a failed demo is marked and the lesson carries on', async () => {
+    await open();
+    s.claude().tools.buildDemo({ title: 'Broken', spec: 'Something that will not build.' });
+    demo!.reject(new Error('timeout'));
+    await tick();
+    expect(of('board.pending').at(-1)!.pending[0]).toMatchObject({ state: 'failed' });
+    expect(s.claude().sent.at(-1)).toContain(`(demo "Broken" couldn't be built)`);
+    expect(s.session.status).toBe('lesson');
+  });
+
+  it('End lesson closes it, writes notes in the background, and it can be continued', async () => {
+    await open();
+    await s.session.textAnswer('Thanks, that was clear.');
+    s.reply('Great.');
+    await s.session.endByCandidate();
+    await tick();
+    expect(s.session.status).toBe('closed');
+    expect(notesFor).toEqual(['iv1']);
+    expect(of('lesson.notes').map((m) => m.state)).toEqual(['writing', 'done']);
+    expect(s.claude().closed).toBe(true);
+
+    await s.session.start();
+    expect(s.session.status).toBe('lesson');
+    expect(s.convs).toHaveLength(2);
+    expect(s.claude().sent.at(-1)).toMatch(/\(the learner came back to continue the lesson\)$/);
+  });
+
+  it('the teacher ends with end_lesson after its recap', async () => {
+    await open();
+    await s.session.textAnswer("I think I've got it.");
+    s.claude().events.onTextDelta('To sum up: a ring, virtual nodes, and only neighbours move. ');
+    s.claude().tools.endLesson();
+    s.claude().events.onTurnEnd({ usage: USAGE, failure: null });
+    s.drainTts();
+    await tick();
+    expect(s.session.status).toBe('closed');
+    expect(s.spoken.join(' ')).toContain('To sum up');
   });
 });

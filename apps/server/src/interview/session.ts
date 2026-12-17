@@ -5,6 +5,9 @@ import {
   type EndReason,
   type EvaluationStatus,
   type InterviewStatus,
+  type LessonReaction,
+  type PendingBoardItem,
+  type QuizContent,
   type ServerMessage,
   type TranscriptTurn,
   type TurnMetrics,
@@ -26,6 +29,9 @@ import type { InterviewToolHandlers, ToolPhase } from './tools.js';
 import type { InterviewWorkspace } from '../workspace/service.js';
 import { WorkspaceError } from '../workspace/store.js';
 import { DEBRIEF_OPENING, DEBRIEF_REOPENING, writeTakeaways } from '../evaluation/debrief.js';
+import { filterTags } from './tags.js';
+import { makeQuiz, nextPlan, planLine, quizNote, resolveFrames, type FrameInput } from '../lesson/board.js';
+import { LESSON_OPENING, LESSON_REOPENING } from '../lesson/prompt.js';
 
 export interface SessionClient {
   send(msg: ServerMessage): void;
@@ -64,6 +70,12 @@ export interface SessionDeps {
   memory?: {
     recall(interviewId: string, query: string): { text: string; hits: number; tokens: number };
     afterDiscussion(interviewId: string): void;
+  };
+  /** Lessons (Phase 8): interactive demos, and notes + flashcards when a lesson ends. */
+  lesson?: {
+    buildDemo(req: { title: string; spec: string; topic: string }): Promise<{ html: string; usage: TurnUsage }>;
+    /** Resolves true when notes were written. */
+    afterLesson(interviewId: string): Promise<boolean>;
   };
   /** Extra STT keyterms for this interview (e.g. the chosen technology). */
   keyterms?: string[];
@@ -120,8 +132,21 @@ const CLOSING_TIMEOUT_MS = 30_000;
 const SPOKEN_CHARS_PER_S = 15;
 /** Pauses longer than this get a note to the interviewer on resume. */
 const LONG_PAUSE_MS = 60_000;
-const HINT_TAG = '[hint]';
 const SHARE_NOTE = '(candidate shared their workspace)';
+
+const LESSON_SHARE_NOTE = '(learner shared their workspace)';
+/** How a reaction chip reads to the teacher (F8.4); the persona maps each to what to do. */
+const REACTION_NOTE: Record<LessonReaction, string> = {
+  lost: '(learner tapped "I\'m lost")',
+  slower: '(learner tapped "Slower")',
+  example: '(learner tapped "Example?")',
+  deeper: '(learner tapped "Go deeper")',
+  got_it: '(learner tapped "Got it")',
+  quiz: '(learner tapped "Quiz me")',
+};
+/** Demos being built at once, and per session (each is a Sonnet call, F8.3). */
+const MAX_DEMOS_BUILDING = 2;
+const MAX_DEMOS = 6;
 
 const OPENING_NOTE = '(the candidate has joined the call — open the interview)';
 const BUTTON_END_NOTE =
@@ -162,15 +187,24 @@ export class InterviewSession {
   /** Debrief compaction notes live only in memory (the debrief SDK session carries the rest). */
   private debriefNotes: string | null = null;
   private disposed = false;
-  /** Interview, or the post-interview discussion with the mentor (F4.5). */
+  /** Interview, the post-interview discussion with the mentor (F4.5), or a lesson (Phase 8). */
   private phase: ToolPhase;
+  /** Lessons: the latest walkthrough, which `[step N]` cues refer to (F8.3). */
+  private walkthroughId: { id: string; frames: number } | null = null;
+  /** Lessons: demos being built (or that failed), shown as placeholders. */
+  private pending: PendingBoardItem[] = [];
+  private demos = 0;
+  /** Notes for the teacher that wait for its current reply to finish (quiz answers, demo ready). */
+  private deferred: string[] = [];
+  /** "Ask about this" (F8.4): goes with the learner's next message. */
+  private pointNote: string | null = null;
 
   constructor(private readonly deps: SessionDeps) {
     const row = deps.repos.interviews.get(deps.interviewId);
     if (!row) throw new Error(`interview ${deps.interviewId} not found`);
     this.row = row;
     this.now = deps.now ?? Date.now;
-    this.phase = row.status === 'debrief' ? 'debrief' : 'interview';
+    this.phase = row.kind === 'lesson' ? 'lesson' : row.status === 'debrief' ? 'debrief' : 'interview';
     this.clock = new InterviewClock(row.elapsedMs, row.config.durationMin * 60_000, this.now);
     this.claude = this.newConversation(this.phase === 'debrief' ? row.debriefSessionId : row.sdkSessionId);
     this.tts = deps.createTts({
@@ -212,6 +246,11 @@ export class InterviewSession {
           seedWorkspace: (files) => this.seedWorkspace(files),
           endDiscussion: () => this.onEndTool('interviewer'),
           recallMemory: (query) => this.recallMemory(query),
+          walkthrough: (input) => this.walkthrough(input),
+          quiz: (input) => this.quiz(input),
+          lessonPlan: (input) => this.lessonPlan(input),
+          buildDemo: (input) => this.buildDemo(input),
+          endLesson: () => this.onEndTool('interviewer'),
         },
         phase,
       },
@@ -228,6 +267,7 @@ export class InterviewSession {
       transcript: this.deps.repos.turns.transcript(id, this.phase),
       board: this.deps.repos.board.list(id),
       evaluation: this.deps.evaluation?.status(id) ?? { state: 'pending' },
+      ...(this.phase === 'lesson' ? { lesson: { plan: this.row.lessonPlan, pending: this.pending } } : {}),
     };
   }
 
@@ -242,7 +282,7 @@ export class InterviewSession {
     // Warm both expensive connections while the candidate gets ready.
     this.claude.start();
     this.tts.warm();
-    if (this.row.status === 'live') this.startClock();
+    if (this.row.status === 'live' || this.row.status === 'lesson') this.startClock();
   }
 
   detach(client: SessionClient): void {
@@ -271,6 +311,7 @@ export class InterviewSession {
 
   /** The candidate pressed Begin: the interviewer opens. */
   async start(): Promise<void> {
+    if (this.phase === 'lesson') return this.startLesson();
     const s = this.row.status;
     const reopening = s === 'connecting' && !this.reply && !this.lastInterviewerText;
     if (s !== 'setup' && !reopening) return this.badState('The interview has already started.');
@@ -319,6 +360,7 @@ export class InterviewSession {
   /** "End interview" button (after the confirm dialog). */
   async endByCandidate(): Promise<void> {
     if (this.row.status === 'debrief') return this.endDebrief();
+    if (this.row.status === 'lesson') return this.endLesson();
     if (isFinished(this.row.status)) return;
     if (this.row.status === 'setup') return this.badState('The interview has not started.');
     await this.serverEnd('candidate_button', BUTTON_END_NOTE);
@@ -355,22 +397,24 @@ export class InterviewSession {
    */
   private requestEnd(reason: EndReason, fromTool: boolean): void {
     if (this.ending) return;
-    const debrief = this.phase === 'debrief';
-    if (debrief ? this.row.status !== 'debrief' : isFinished(this.row.status)) return;
-    if (!debrief && !canTransition(this.row.status, 'wrapping')) return;
+    // The discussion and lessons have no wrap-up state: they close once the goodbye is spoken.
+    const side = this.phase !== 'interview';
+    if (side ? this.row.status !== this.phase : isFinished(this.row.status)) return;
+    if (!side && !canTransition(this.row.status, 'wrapping')) return;
     // From the end_interview tool: the reply being written is the closing line.
     // From the server: the next reply (the goodbye it is about to ask for) is.
     const afterReply = fromTool && this.reply ? this.reply.id : this.nextReplyId;
     this.ending = { reason, afterReply };
     this.recording?.cancel();
     this.recording = null;
-    if (!debrief) this.transition('wrapping');
+    if (!side) this.transition('wrapping');
     this.ending.timer = setTimeout(() => this.finishEnding(), CLOSING_TIMEOUT_MS);
     this.ending.timer.unref?.();
   }
 
   private finishEnding(): void {
     if (this.phase === 'debrief') return this.finishDebrief();
+    if (this.phase === 'lesson') return this.finishLesson();
     if (!this.ending || this.row.status !== 'wrapping') return;
     clearTimeout(this.ending.timer);
     this.stopClock();
@@ -467,6 +511,227 @@ export class InterviewSession {
     }
   }
 
+  // ---- lessons (Phase 8) -------------------------------------------------------------------
+
+  /** Start the lesson (the teacher opens), or continue a closed one where it left off. */
+  private async startLesson(): Promise<void> {
+    const s = this.row.status;
+    const id = this.deps.interviewId;
+    // Opened but the opening never arrived (reload, restart): open again.
+    const reopening = s === 'lesson' && !this.reply && !this.lastInterviewerText;
+    if (s !== 'setup' && s !== 'closed' && !reopening) return this.badState('The lesson is already running.');
+    if (s === 'closed') {
+      // Continue: the same SDK session, resumed.
+      this.claude.close();
+      this.reply = null;
+      this.ending = null;
+      this.pendingNotes = [];
+      this.deferred = [];
+      this.compacting = null;
+      this.compactionSeq++;
+      this.compactedTurns = 0;
+      this.preamble = null;
+      this.claude = this.newConversation(this.deps.repos.interviews.get(id)?.sdkSessionId ?? null);
+      this.claude.start();
+      this.tts.warm();
+    }
+    if (s !== 'lesson') this.transition('lesson');
+    if (s === 'setup') {
+      const at = new Date(this.now()).toISOString();
+      this.deps.repos.interviews.markStarted(id, at);
+      this.row.startedAt ??= at;
+    }
+    this.startClock();
+    const earlier = this.deps.repos.turns.transcript(id, 'lesson').length > 0;
+    this.log(earlier ? 'lesson continued' : 'lesson started');
+    await this.sendToInterviewer(earlier ? LESSON_REOPENING : LESSON_OPENING, { system: true });
+  }
+
+  /** "End lesson" button: stop right away; the notes are written in the background. */
+  endLesson(): void {
+    if (this.row.status !== 'lesson') return;
+    this.bargeIn();
+    this.pttCancel();
+    this.ending ??= { reason: 'candidate_button', afterReply: this.nextReplyId };
+    this.finishLesson();
+  }
+
+  private finishLesson(): void {
+    if (this.row.status !== 'lesson') return;
+    clearTimeout(this.ending?.timer);
+    const at = new Date(this.now()).toISOString();
+    this.deps.repos.interviews.markEnded(this.deps.interviewId, this.ending?.reason ?? 'interviewer', at);
+    this.row.endedAt = at;
+    this.ending = null;
+    this.stopClock();
+    this.transition('closed');
+    this.claude.close();
+    this.tts.close();
+    void this.saveLessonNotes();
+  }
+
+  /** F8.6: notes + flashcards, written by Haiku in the background. */
+  private async saveLessonNotes(): Promise<void> {
+    const lesson = this.deps.lesson;
+    if (!lesson) return;
+    this.send({ type: 'lesson.notes', state: 'writing' });
+    const ok = await lesson.afterLesson(this.deps.interviewId).catch(() => false);
+    if (!this.disposed) this.send({ type: 'lesson.notes', state: ok ? 'done' : 'failed' });
+  }
+
+  /** A reaction chip (F8.4): like a raised hand, it cuts the teacher off. */
+  async react(reaction: LessonReaction): Promise<void> {
+    if (this.row.status !== 'lesson') return this.badState('The lesson is not running.');
+    this.bargeIn();
+    this.pttCancel();
+    await this.sendToInterviewer(REACTION_NOTE[reaction], { system: true });
+  }
+
+  /** The learner clicked a quiz option: saved, shown, and the teacher hears about it. */
+  answerQuiz(itemId: string, choice: number): void {
+    if (this.row.status !== 'lesson') return this.badState('The lesson is not running.');
+    const item = this.deps.repos.board.get(itemId);
+    if (!item || item.kind !== 'quiz' || item.interviewId !== this.deps.interviewId) return;
+    const quiz = JSON.parse(item.content) as QuizContent;
+    if (quiz.picked !== undefined || !Number.isInteger(choice) || choice < 0 || choice >= quiz.options.length)
+      return;
+    const updated = this.deps.repos.board.setContent(itemId, JSON.stringify({ ...quiz, picked: choice }));
+    if (updated) this.send({ type: 'board.updated', item: updated });
+    this.sendSoon(quizNote(quiz, choice));
+  }
+
+  /** "Ask about this" (F8.4): the next message carries what the learner is pointing at. */
+  point(itemId: string | null, step?: number): void {
+    if (!itemId) {
+      this.pointNote = null;
+      return;
+    }
+    const item = this.deps.repos.board.get(itemId);
+    if (!item || item.interviewId !== this.deps.interviewId) return;
+    const where = item.kind === 'walkthrough' && step !== undefined ? `, frame ${step + 1}` : '';
+    this.pointNote = `(pointing at "${item.title.slice(0, 100)}"${where})`;
+  }
+
+  /**
+   * A note for the teacher that shouldn't cut it off: sent now if it's idle, otherwise right
+   * after the current reply (or with the learner's next message, whichever comes first).
+   */
+  private sendSoon(note: string): void {
+    const busy = this.recording !== null || (this.reply !== null && !this.reply.speechDone);
+    if (busy || this.row.status !== 'lesson') {
+      this.deferred.push(note);
+      return;
+    }
+    void this.sendToInterviewer(note, { system: true });
+  }
+
+  private flushDeferred(): void {
+    if (!this.deferred.length || this.recording || this.ending || this.row.status !== 'lesson') return;
+    const [first, ...rest] = this.deferred.splice(0);
+    this.pendingNotes.push(...rest);
+    void this.sendToInterviewer(first!, { system: true });
+  }
+
+  /** Lessons log what reached the board, so compaction and the notes writer know about it. */
+  private logBoard(text: string): void {
+    if (this.phase !== 'lesson') return;
+    this.deps.repos.turns.add({
+      interviewId: this.deps.interviewId,
+      role: 'system',
+      text,
+      phase: this.phase,
+      startedAt: new Date(this.now()).toISOString(),
+    });
+  }
+
+  private walkthrough(input: { title: string; frames: FrameInput[] }): string {
+    if (this.row.status !== 'lesson') return 'The lesson is over.';
+    const frames = resolveFrames(input.frames);
+    if (typeof frames === 'string') return `Not shown: ${frames}`;
+    const item = this.deps.repos.board.add(
+      this.deps.interviewId,
+      { kind: 'walkthrough', title: input.title, content: JSON.stringify(frames) },
+      new Date(this.now()),
+      this.phase,
+    );
+    this.walkthroughId = { id: item.id, frames: frames.length };
+    this.send({ type: 'board.item', item });
+    this.logBoard(`(board: walkthrough "${input.title}", ${frames.length} frames)`);
+    this.log(`board: walkthrough "${input.title}" (${frames.length} frames, ${item.content.length} chars)`);
+    return frames.length > 1
+      ? `Shown; frame 1 is up. Cue the others with [step 2] … [step ${frames.length}] as you talk.`
+      : 'Shown.';
+  }
+
+  private quiz(input: Omit<QuizContent, 'picked'>): string {
+    if (this.row.status !== 'lesson') return 'The lesson is over.';
+    const quiz = makeQuiz(input);
+    if (typeof quiz === 'string') return `Not shown: ${quiz}`;
+    const item = this.deps.repos.board.add(
+      this.deps.interviewId,
+      { kind: 'quiz', title: quiz.question.slice(0, 120), content: JSON.stringify(quiz) },
+      new Date(this.now()),
+      this.phase,
+    );
+    this.send({ type: 'board.item', item });
+    this.logBoard(`(board: quiz "${quiz.question.slice(0, 100)}")`);
+    return 'Shown. Invite them to pick in one line, then stop; you will get their answer.';
+  }
+
+  private lessonPlan(input: { steps?: string[]; current: number }): string {
+    if (this.row.status !== 'lesson') return 'The lesson is over.';
+    const plan = nextPlan(this.row.lessonPlan, input);
+    if (typeof plan === 'string') return plan;
+    this.row.lessonPlan = plan;
+    this.deps.repos.interviews.setLessonPlan(this.deps.interviewId, plan);
+    this.send({ type: 'lesson.plan', plan });
+    this.logBoard(`(roadmap: ${planLine(plan)})`);
+    return 'Updated.';
+  }
+
+  private buildDemo(input: { title: string; spec: string }): string {
+    const lesson = this.deps.lesson;
+    if (!lesson) return 'Demos are not available here.';
+    if (this.row.status !== 'lesson') return 'The lesson is over.';
+    if (this.pending.filter((p) => p.state === 'building').length >= MAX_DEMOS_BUILDING)
+      return 'Not started: demos are already being built; wait for them.';
+    if (this.demos >= MAX_DEMOS) return 'Not started: that is enough demos for one lesson.';
+    this.demos++;
+    const key = `demo-${this.demos}`;
+    const title = input.title.trim();
+    this.setPending([...this.pending, { key, title, state: 'building' }]);
+    this.logBoard(`(board: building demo "${title}")`);
+    const { interviewId, repos } = this.deps;
+    const topic = this.row.config.lesson?.topic ?? '';
+    const started = this.now();
+    void lesson
+      .buildDemo({ title, spec: input.spec, topic })
+      .then(({ html, usage }) => {
+        repos.usage.record({ interviewId, ...usage, purpose: 'lesson' });
+        const item = repos.board.add(
+          interviewId,
+          { kind: 'demo', title, content: html },
+          new Date(this.now()),
+          'lesson',
+        );
+        this.setPending(this.pending.filter((p) => p.key !== key));
+        this.send({ type: 'board.item', item });
+        this.log(`demo "${title}" built in ${Math.round((this.now() - started) / 1000)} s (${html.length} chars)`);
+        this.sendSoon(`(demo "${title}" is ready on the board)`);
+      })
+      .catch((err: Error) => {
+        this.log(`demo "${title}" failed: ${err.message}`);
+        this.setPending(this.pending.map((p) => (p.key === key ? { ...p, state: 'failed' } : p)));
+        this.sendSoon(`(demo "${title}" couldn't be built)`);
+      });
+    return `Building "${title}" (about 30 s). Keep teaching; you'll get a note when it's on the board.`;
+  }
+
+  private setPending(pending: PendingBoardItem[]): void {
+    this.pending = pending;
+    this.send({ type: 'board.pending', pending });
+  }
+
   private transition(to: InterviewStatus): void {
     if (!canTransition(this.row.status, to)) {
       this.deps.log?.(`ignored transition ${this.row.status} → ${to}`);
@@ -493,9 +758,11 @@ export class InterviewSession {
   // ---- clock (F2.6) -----------------------------------------------------------------------
 
   private startClock(): void {
-    if (this.clock.running || this.row.status !== 'live') return;
+    const s = this.row.status;
+    if (this.clock.running || (s !== 'live' && s !== 'lesson')) return;
     this.clock.start();
-    this.scheduleHardStop();
+    // A lesson's length is a target: no hard stop.
+    if (s === 'live') this.scheduleHardStop();
     this.send({ type: 'clock', clock: this.clock.state() });
   }
 
@@ -526,8 +793,10 @@ export class InterviewSession {
   /** Talking is allowed while live, or over the opening line (which makes it live). */
   private canTalk(): boolean {
     const s = this.row.status;
-    if (s === 'live' || s === 'connecting' || s === 'debrief') return true;
-    this.badState(s === 'paused' ? 'The interview is paused.' : 'The interview is over.');
+    if (s === 'live' || s === 'connecting' || s === 'debrief' || s === 'lesson') return true;
+    this.badState(
+      s === 'paused' ? 'The interview is paused.' : this.phase === 'lesson' ? 'The lesson is over.' : 'The interview is over.',
+    );
     return false;
   }
 
@@ -587,7 +856,7 @@ export class InterviewSession {
 
   private canTalkQuietly(): boolean {
     const s = this.row.status;
-    return s === 'live' || s === 'connecting' || s === 'debrief';
+    return s === 'live' || s === 'connecting' || s === 'debrief' || s === 'lesson';
   }
 
   async textAnswer(text: string): Promise<void> {
@@ -608,20 +877,22 @@ export class InterviewSession {
   /** Share button / ⌘↵: the interviewer reads the workspace now, or with the next answer. */
   share(): void {
     if (!this.canTalk()) return;
+    const note = this.phase === 'lesson' ? LESSON_SHARE_NOTE : SHARE_NOTE;
     const busy = this.recording !== null || (this.reply !== null && !this.reply.speechDone);
     if (busy) {
-      if (!this.pendingNotes.includes(SHARE_NOTE)) this.pendingNotes.push(SHARE_NOTE);
+      if (!this.pendingNotes.includes(note)) this.pendingNotes.push(note);
       this.send({ type: 'workspace.shared', when: 'next_turn' });
       return;
     }
     this.send({ type: 'workspace.shared', when: 'now' });
-    void this.sendToInterviewer(SHARE_NOTE, { system: true });
+    void this.sendToInterviewer(note, { system: true });
   }
 
   private showOnBoard(input: Omit<BoardItem, 'id' | 'createdAt'>): string {
     if (isFinished(this.row.status) && this.row.status !== 'debrief') return 'The interview is over.';
     const item = this.deps.repos.board.add(this.deps.interviewId, input, new Date(this.now()), this.phase);
     this.send({ type: 'board.item', item });
+    this.logBoard(`(board: ${item.kind} "${item.title}")`);
     this.log(`board: ${item.kind} "${item.title}" (${item.content.length} chars)`);
     return 'Shown on the board.';
   }
@@ -736,9 +1007,13 @@ export class InterviewSession {
     if (this.disposed) return;
 
     const debrief = this.phase === 'debrief';
-    const notes = [...this.pendingNotes.splice(0)];
+    const notes = [...this.pendingNotes.splice(0), ...this.deferred.splice(0)];
+    if (!opts.system && this.pointNote) {
+      notes.unshift(this.pointNote);
+      this.pointNote = null;
+    }
     if (!opts.system && !this.ending && !debrief) {
-      const nudge = this.clock.nudge();
+      const nudge = this.phase === 'lesson' ? this.clock.lessonNudge() : this.clock.nudge();
       if (nudge) notes.push(nudge);
     }
     const now = new Date(this.now()).toISOString();
@@ -793,30 +1068,27 @@ export class InterviewSession {
     this.claude.send(message);
   }
 
-  /** Removes `[hint]` tags (logged, never spoken), holding back a tail that may be one. */
-  private filterHint(r: Reply, delta: string): string {
-    let s = r.hold + delta;
-    r.hold = '';
-    s = s.replace(/\[hint\]\s*/gi, () => {
-      r.hint = true;
-      return '';
-    });
-    const open = s.lastIndexOf('[');
-    if (open !== -1) {
-      const tail = s.slice(open).toLowerCase();
-      if (tail.length < HINT_TAG.length && HINT_TAG.startsWith(tail)) {
-        r.hold = s.slice(open);
-        s = s.slice(0, open);
-      }
-    }
-    return s;
-  }
-
   private onTextDelta(delta: string): void {
     const r = this.reply;
     if (!r || r.textDone || r.closed) return;
     r.t.firstDelta ??= performance.now();
-    const text = this.filterHint(r, delta);
+    // `[hint]` and `[step N]` are never spoken (tags.ts).
+    const f = filterTags(r.hold, delta);
+    r.hold = f.hold;
+    if (f.hint) r.hint = true;
+    const base = r.text.length;
+    if (!r.interrupted && this.walkthroughId)
+      for (const c of f.cues) {
+        if (c.step < 1 || c.step > this.walkthroughId.frames) continue;
+        this.send({
+          type: 'board.cue',
+          replyId: r.id,
+          at: base + c.at,
+          itemId: this.walkthroughId.id,
+          step: c.step - 1,
+        });
+      }
+    const text = f.text;
     if (!text) return;
     r.text += text;
     if (r.interrupted) return;
@@ -919,6 +1191,7 @@ export class InterviewSession {
     }
     if (this.ending && r.id >= this.ending.afterReply) return this.finishEnding(); // closing line done
     if (r.usage && !r.failed) this.maybeCompact(r.usage);
+    this.flushDeferred();
   }
 
   /**
@@ -972,7 +1245,8 @@ export class InterviewSession {
         this.claude = this.newConversation(null);
         this.claude.start();
         old.close();
-        this.preamble = compactedPreamble(notes, recent, phase);
+        const plan = phase === 'lesson' ? this.row.lessonPlan : null;
+        this.preamble = compactedPreamble(notes, recent, phase, plan ? planLine(plan) : undefined);
       })
       .catch((err: Error) => this.deps.log?.(`compaction failed: ${err.message}`))
       .finally(() => {

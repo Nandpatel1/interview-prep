@@ -8,7 +8,7 @@ let highlighter: Promise<HighlighterCore> | null = null;
  * Shiki (F3.2), loaded on first use with the JavaScript regex engine (no WASM). Grammars load on
  * demand, one per language actually shown. Output is escaped HTML from Shiki.
  */
-export async function highlight(code: string, language?: string): Promise<string> {
+export async function highlight(code: string, language?: string, lines?: number[]): Promise<string> {
   highlighter ??= (async () => {
     const [{ createHighlighterCore }, { createJavaScriptRegexEngine }] = await Promise.all([
       import('shiki/core'),
@@ -28,5 +28,22 @@ export async function highlight(code: string, language?: string): Promise<string
       lang = 'text';
     }
   }
-  return h.codeToHtml(code, { lang, theme: SHIKI_THEME.name });
+  const marked = new Set(lines ?? []);
+  return h.codeToHtml(code, {
+    lang,
+    theme: SHIKI_THEME.name,
+    // Lessons (F8.3): the lines the teacher is talking about.
+    transformers: marked.size
+      ? [
+          {
+            pre(node) {
+              this.addClassToHast(node, 'has-hl');
+            },
+            line(node, line) {
+              if (marked.has(line)) this.addClassToHast(node, 'hl');
+            },
+          },
+        ]
+      : [],
+  });
 }

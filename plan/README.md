@@ -66,6 +66,7 @@ A **local web app** for realistic mock interviews by voice.
 | 5 | Dashboard & history | [phase-5-dashboard.md](phase-5-dashboard.md) | Progress per interview type, history, usage | ✅ (your check pending) |
 | 6 | Memory system | [phase-6-memory.md](phase-6-memory.md) | Human-like memory: keep what matters, forget the rest, recall on demand | ✅ (your voice run pending) |
 | 7 | Polish & hardening | [phase-7-polish.md](phase-7-polish.md) | Settings, animation, resilience, docs, end-to-end test | ✅ (your voice run pending) |
+| 8 | Teach mode | [phase-8-teach-mode.md](phase-8-teach-mode.md) | Voice lessons on any topic with visuals that follow the voice, quizzes, demos, notes and flashcards | ✅ (your voice run pending) |
 
 **Why this order:**
 - Phases 0 and 1 settle the two riskiest parts: Claude via the subscription, and voice latency.

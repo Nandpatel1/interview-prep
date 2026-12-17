@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import type { ServerMessage } from '@ip/shared';
+import { LESSON_REACTIONS, type ServerMessage } from '@ip/shared';
 import type { AppDeps } from '../app.js';
 import type { SessionClient } from '../interview/session.js';
 
@@ -17,6 +17,13 @@ const ClientMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('workspace.share') }),
   z.object({ type: z.literal('debrief.start') }),
   z.object({ type: z.literal('debrief.end') }),
+  z.object({ type: z.literal('lesson.react'), reaction: z.enum(LESSON_REACTIONS) }),
+  z.object({ type: z.literal('quiz.answer'), itemId: z.string().max(60), choice: z.number().int() }),
+  z.object({
+    type: z.literal('board.point'),
+    itemId: z.string().max(60).nullable(),
+    step: z.number().int().min(0).max(50).optional(),
+  }),
 ]);
 
 /** Interview socket (architecture §8): `/ws?interviewId=<id>`. */
@@ -79,6 +86,12 @@ export const wsRoutes =
             return run(session.startDebrief());
           case 'debrief.end':
             return run(session.endDebrief());
+          case 'lesson.react':
+            return run(session.react(msg.reaction));
+          case 'quiz.answer':
+            return run(session.answerQuiz(msg.itemId, msg.choice));
+          case 'board.point':
+            return run(session.point(msg.itemId, msg.step));
         }
       });
       socket.on('close', () => {

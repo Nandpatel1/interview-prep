@@ -7,6 +7,7 @@ import { repos } from './db/repos/index.js';
 import { runOneShot } from './claude/oneshot.js';
 import { MemoryService } from './memory/service.js';
 import { fakeOneShot } from './fake/providers.js';
+import { LessonService } from './lesson/service.js';
 
 loadEnvFile();
 const parsed = parseConfig(process.env);
@@ -41,8 +42,9 @@ const memory = new MemoryService({
 evaluations.onChange((id, status) => {
   if (status.state === 'done' && !status.insufficient) memory.afterEvaluation(id);
 });
-const sessions = new SessionRegistry(config, db, oneShot, evaluations, memory);
-const app = await buildApp({ config, db, sessions, evaluations, memory, oneShot }, { logger: true });
+const lessons = new LessonService({ repos: repos(db), oneShot, log: (m) => console.log(`  · ${m}`) });
+const sessions = new SessionRegistry(config, db, oneShot, evaluations, memory, lessons);
+const app = await buildApp({ config, db, sessions, evaluations, memory, oneShot, lessons }, { logger: true });
 
 const shutdown = async () => {
   await app.close();

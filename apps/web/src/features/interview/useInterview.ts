@@ -19,6 +19,10 @@ const EMPTY: InterviewSnapshot = {
   seeded: null,
   evaluation: { state: 'pending' },
   voiceDown: { tts: false, stt: false },
+  plan: null,
+  pending: [],
+  lessonNotes: null,
+  focus: null,
 };
 const noop = () => () => {};
 

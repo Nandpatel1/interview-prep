@@ -2,6 +2,7 @@ import { NavLink } from 'react-router';
 import {
   Brain,
   Gauge,
+  GraduationCap,
   History,
   LayoutDashboard,
   PanelLeftClose,
@@ -16,6 +17,7 @@ import { ServerStatus } from './ServerStatus';
 
 const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/learn', label: 'Learn', icon: GraduationCap },
   { to: '/history', label: 'History', icon: History },
   { to: '/usage', label: 'Usage', icon: Gauge },
   { to: '/memory', label: 'Memory', icon: Brain },
